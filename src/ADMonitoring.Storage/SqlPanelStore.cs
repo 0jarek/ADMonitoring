@@ -1,0 +1,283 @@
+using System.Data.Common;
+using System.Text;
+using ADMonitoring.Core;
+using Dapper;
+
+namespace ADMonitoring.Storage;
+
+/// <summary>Różnice składni między silnikami, potrzebne w zapytaniach panelu.</summary>
+public interface ISqlDialect
+{
+    /// <summary>Porównanie bez względu na wielkość liter (parametr jest już małymi literami).</summary>
+    string EqualsCi(string column, string parameter);
+    string LikeCi(string column, string parameter);
+    /// <summary>Kolumna ma jedną z wartości listy (parametr przygotowany przez List).</summary>
+    string In(string column, string parameter);
+    /// <summary>Lista jako jeden parametr.</summary>
+    object List<T>(IReadOnlyCollection<T> values);
+    string Bucket(string column, bool daily);
+    /// <summary>Uruchamia funkcję admon_request albo admon_decide.</summary>
+    string Call(string function, string parameters);
+    /// <summary>Komunikat zgłoszony celowo przez bazę (np. „musi zatwierdzić inny administrator”) albo null.</summary>
+    string? BusinessError(DbException ex);
+}
+
+/// <summary>Zapytania panelu, wspólne dla wszystkich silników. Wartości idą zawsze jako parametry, nazwy kolumn z zamkniętych list.</summary>
+public sealed class SqlPanelStore(DbDataSource main, DbDataSource? archive, ISqlDialect d) : IPanelStore
+{
+    static SqlPanelStore() => DapperSetup.Apply();
+
+    private const string RowColumns = "id, time, computer, domain, channel, record_id, event_id, category, action, success, actor_sid, actor_sid_source, actor_name, actor_domain, actor_logon_id, target_sid, target_name, target_domain, member_sid, member_name, object_dn, object_class, object_guid, attribute, attribute_value, value_change, correlation_id, source_ip, source_host, logon_type, status";
+    private const string DirColumns = "guid, domain, type, sid, sam_name, name, upn, dn, enabled, uac, admin_count, created_at, changed_at, password_set_at, last_logon_at, expires_at, primary_group_sid, first_seen, deleted_at, data";
+    private const string Page = " OFFSET @offset ROWS FETCH NEXT @limit ROWS ONLY";
+
+    private async Task<IReadOnlyList<T>> Q<T>(string sql, object? p, CancellationToken ct, DbDataSource? db = null)
+    {
+        await using var c = await (db ?? main).OpenConnectionAsync(ct);
+        return (await c.QueryAsync<T>(new CommandDefinition(sql, p, cancellationToken: ct, commandTimeout: 60))).AsList();
+    }
+    private async Task<int> X(string sql, object p, CancellationToken ct)
+    {
+        await using var c = await main.OpenConnectionAsync(ct);
+        return await c.ExecuteAsync(new CommandDefinition(sql, p, cancellationToken: ct));
+    }
+
+    public async Task<bool> IsReadyAsync(CancellationToken ct) { try { return (await Q<int>("SELECT max(version) FROM schema_version", null, ct))[0] >= SchemaVersion.Main; } catch (DbException) { return false; } }
+
+    // ---------- eventy
+
+    private (string Where, DynamicParameters P) Where(EventQuery q)
+    {
+        var w = new StringBuilder("1=1"); var p = new DynamicParameters();
+        void And(string sql, string name, object value) { w.Append(" AND ").Append(sql); p.Add(name, value); }
+        void Eq(string col, string name, string? v) { if (!string.IsNullOrWhiteSpace(v)) And($"{col} = @{name}", name, v.Trim()); }
+        void EqCi(string col, string name, string? v) { if (!string.IsNullOrWhiteSpace(v)) And(d.EqualsCi(col, "@" + name), name, v.Trim().ToLowerInvariant()); }
+        // nazwa dokładna albo z gwiazdką
+        void Name(string col, string name, string? v)
+        {
+            if (string.IsNullOrWhiteSpace(v)) return;
+            v = v.Trim().ToLowerInvariant();
+            if (v.Contains('*')) And(d.LikeCi(col, "@" + name), name, Like(v).Replace("*", "%")); else And(d.EqualsCi(col, "@" + name), name, v);
+        }
+
+        if (q.Domains.Count == 0) w.Append(" AND 1=0"); else And(d.In("domain", "@domains"), "domains", d.List(q.Domains));
+        if (q.From is { } f) And("time >= @from", "from", f.ToUniversalTime());
+        if (q.To is { } t) And("time < @to", "to", t.ToUniversalTime());
+        if (q.Categories.Length > 0) And(d.In("category", "@categories"), "categories", d.List(q.Categories));
+        if (q.Actions.Length > 0) And(d.In("action", "@actions"), "actions", d.List(q.Actions));
+        if (q.EventIds.Length > 0) And(d.In("event_id", "@eventIds"), "eventIds", d.List(q.EventIds));
+        if (q.Success is { } s) And("success = @success", "success", s);
+        if (!string.IsNullOrWhiteSpace(q.Sid)) And("(actor_sid = @sid OR target_sid = @sid OR member_sid = @sid)", "sid", q.Sid.Trim());
+        Eq("actor_sid", "actorSid", q.ActorSid);
+        Name("actor_name", "actor", q.Actor);
+        if (!string.IsNullOrWhiteSpace(q.Target))
+        {
+            var v = Like(q.Target.Trim().ToLowerInvariant()).Replace("*", "%");
+            var wild = q.Target.Contains('*');
+            And(wild ? $"({d.LikeCi("target_name", "@target")} OR {d.LikeCi("member_name", "@target")} OR {d.LikeCi("object_dn", "@target")})"
+                     : $"({d.EqualsCi("target_name", "@target")} OR {d.LikeCi("member_name", "@targetRdn")} OR {d.LikeCi("object_dn", "@targetRdn")})", "target", wild ? v : q.Target.Trim().ToLowerInvariant());
+            if (!wild) p.Add("targetRdn", $"%={v},%");
+        }
+        if (q.TargetSids.Length > 0) And(d.In("target_sid", "@targetSids"), "targetSids", d.List(q.TargetSids));
+        Name("computer", "computer", q.Computer);
+        Eq("source_ip", "ip", q.Ip);
+        Name("source_host", "host", q.Host);
+        Eq("actor_logon_id", "logonId", q.LogonId);
+        Eq("correlation_id", "correlationId", q.CorrelationId);
+        Eq("object_guid", "objectGuid", q.ObjectGuid);
+        EqCi("object_dn", "objectDn", q.ObjectDn);
+        if (q.Attributes.Length > 0) And(d.In("attribute", "@attributes"), "attributes", d.List(q.Attributes));
+        if (q.Statuses.Length > 0) And(d.In("status", "@statuses"), "statuses", d.List(q.Statuses));
+        if (q.LogonTypes.Length > 0) And(d.In("logon_type", "@logonTypes"), "logonTypes", d.List(q.LogonTypes));
+        if (q.ExcludeMachineActors) w.Append(" AND (actor_name IS NULL OR actor_name NOT LIKE '%$')").Append(" AND (actor_sid IS NULL OR actor_sid NOT IN ('S-1-5-18','S-1-5-19','S-1-5-20'))");
+        if (!string.IsNullOrWhiteSpace(q.Text))
+        {
+            string[] cols = ["actor_name", "target_name", "member_name", "object_dn", "attribute", "attribute_value", "source_ip", "source_host", "computer", "actor_sid", "target_sid", "member_sid"];
+            And("(" + string.Join(" OR ", cols.Select(c => d.LikeCi(c, "@text"))) + ")", "text", $"%{Like(q.Text.Trim().ToLowerInvariant())}%");
+        }
+        return (w.ToString(), p);
+    }
+
+    /// <summary>Znaki specjalne LIKE trafiają do wzorca dosłownie (ESCAPE '!').</summary>
+    private static string Like(string v) => v.Replace("!", "!!").Replace("%", "!%").Replace("_", "!_").Replace("[", "![");
+
+    public async Task<IReadOnlyList<EventRow>> EventsAsync(EventQuery q, Cursor? after, int limit, bool includeArchive, CancellationToken ct)
+    {
+        var (w, p) = Where(q);
+        if (after is not null) { w += " AND (time < @cTime OR (time = @cTime AND id < @cId))"; p.Add("cTime", after.Time.ToUniversalTime()); p.Add("cId", after.Id); }
+        p.Add("offset", 0); p.Add("limit", limit);
+        var sql = $"SELECT {RowColumns} FROM events WHERE {w} ORDER BY time DESC, id DESC{Page}";
+        var rows = await Q<EventRow>(sql, p, ct);
+        if (!includeArchive || archive is null) return rows;
+        var old = await Q<EventRow>(sql, p, ct, archive);
+        return [.. rows.Concat(old).OrderByDescending(r => r.Time).ThenByDescending(r => r.Id).Take(limit)];
+    }
+
+    public async Task<EventFull?> EventAsync(long id, DateTime time, IReadOnlyCollection<string> domains, CancellationToken ct)
+    {
+        if (domains.Count == 0) return null;
+        // czas zawęża do jednej partycji; margines, bo JavaScript zna tylko milisekundy
+        var p = new { id, a = time.ToUniversalTime().AddSeconds(-1), b = time.ToUniversalTime().AddSeconds(1), domains = d.List(domains) };
+        var sql = $"SELECT {RowColumns}, data, xml, received_at FROM events WHERE id = @id AND time BETWEEN @a AND @b AND {d.In("domain", "@domains")}";
+        return (await Q<EventFull>(sql, p, ct)).FirstOrDefault() ?? (archive is null ? null : (await Q<EventFull>(sql, p, ct, archive)).FirstOrDefault());
+    }
+
+    public async Task<IReadOnlyList<SessionOrigin>> OriginsAsync(IReadOnlyCollection<(string Computer, string LogonId, DateTime Before)> sessions, CancellationToken ct)
+    {
+        if (sessions.Count == 0) return [];
+        var p = new DynamicParameters(); var parts = new List<string>(); var i = 0;
+        foreach (var g in sessions.GroupBy(s => (s.Computer, s.LogonId)))
+        {
+            parts.Add($"(computer = @c{i} AND actor_logon_id = @l{i} AND time <= @b{i} AND time > @a{i})");
+            var before = g.Max(x => x.Before).ToUniversalTime();
+            p.Add($"c{i}", g.Key.Computer); p.Add($"l{i}", g.Key.LogonId); p.Add($"b{i}", before.AddSeconds(5)); p.Add($"a{i}", before.AddDays(-30)); i++;
+        }
+        return await Q<SessionOrigin>($"SELECT computer, actor_logon_id AS logon_id, time, source_ip AS ip, source_host AS host, logon_type, id FROM events WHERE event_id = 4624 AND ({string.Join(" OR ", parts)}) ORDER BY time", p, ct);
+    }
+
+    private static readonly Dictionary<string, string> TimelineKeys = new() { ["category"] = "category", ["action"] = "action", ["domain"] = "domain", ["success"] = "CASE WHEN success = @yes THEN 'success' ELSE 'failure' END" };
+
+    public Task<IReadOnlyList<Bucket>> TimelineAsync(EventQuery q, string by, bool daily, CancellationToken ct)
+    {
+        var (w, p) = Where(q); var key = TimelineKeys[by]; var b = d.Bucket("time", daily); p.Add("yes", true);
+        return Q<Bucket>($"SELECT {b} AS time, {key} AS \"key\", CAST(count(*) AS bigint) AS count FROM events WHERE {w} GROUP BY {b}, {key} ORDER BY 1", p, ct);
+    }
+
+    private static readonly Dictionary<string, (string Key, string Label)> TopKeys = new()
+    {
+        ["actor"] = ("coalesce(actor_sid, lower(actor_name))", "max(actor_name)"), ["target"] = ("coalesce(target_sid, lower(target_name))", "max(target_name)"), ["member"] = ("member_sid", "max(member_name)"),
+        ["ip"] = ("source_ip", "max(source_ip)"), ["host"] = ("lower(source_host)", "max(source_host)"), ["computer"] = ("computer", "max(computer)"), ["status"] = ("status", "max(status)"),
+        ["action"] = ("action", "max(action)"), ["category"] = ("category", "max(category)"), ["domain"] = ("domain", "max(domain)"), ["object"] = ("object_guid", "max(object_dn)"), ["attribute"] = ("attribute", "max(attribute)"),
+        ["eventId"] = ("event_id", "max(action)"), ["logonType"] = ("logon_type", "max(logon_type)"),
+    };
+    public static bool IsTopKey(string by) => TopKeys.ContainsKey(by);
+    public static bool IsTimelineKey(string by) => TimelineKeys.ContainsKey(by);
+
+    public Task<IReadOnlyList<GroupCount>> TopAsync(EventQuery q, string by, int limit, CancellationToken ct)
+    {
+        var (w, p) = Where(q); var (key, label) = TopKeys[by]; p.Add("offset", 0); p.Add("limit", limit);
+        static string Text(string x) => $"CAST({x} AS varchar(2000))";
+        return Q<GroupCount>($"SELECT {Text(key)} AS \"key\", {Text(label)} AS label, CAST(count(*) AS bigint) AS count, min(time) AS first, max(time) AS last FROM events WHERE {w} AND {key} IS NOT NULL GROUP BY {key} ORDER BY count(*) DESC, max(time) DESC{Page}", p, ct);
+    }
+
+    public async Task<long> CountAsync(EventQuery q, CancellationToken ct) { var (w, p) = Where(q); return (await Q<long>($"SELECT CAST(count(*) AS bigint) FROM events WHERE {w}", p, ct))[0]; }
+
+    public Task<IReadOnlyList<NameUse>> NamesOfSidAsync(string sid, IReadOnlyCollection<string> domains, CancellationToken ct) => domains.Count == 0 ? Task.FromResult<IReadOnlyList<NameUse>>([]) : Q<NameUse>($"""
+        SELECT name, max(dom) AS domain, min(time) AS first, max(time) AS last, CAST(count(*) AS bigint) AS count FROM (
+            SELECT lower(actor_name) AS name, actor_domain AS dom, time FROM events WHERE actor_sid = @sid AND actor_sid_source = 'event' AND actor_name IS NOT NULL AND {d.In("domain", "@domains")}
+            UNION ALL SELECT lower(target_name), target_domain, time FROM events WHERE target_sid = @sid AND target_name IS NOT NULL AND {d.In("domain", "@domains")}) x
+        GROUP BY name ORDER BY max(time) DESC
+        """, new { sid, domains = d.List(domains) }, ct);
+
+    public Task<IReadOnlyList<EventFull>> NewEventsAsync(long afterId, int limit, CancellationToken ct) =>
+        Q<EventFull>($"SELECT {RowColumns}, data, '' AS xml, received_at FROM events WHERE id > @afterId ORDER BY id{Page}", new { afterId, offset = 0, limit }, ct);
+    public async Task<long> MaxEventIdAsync(CancellationToken ct) => (await Q<long>("SELECT coalesce(max(id), 0) FROM events", null, ct))[0];
+
+    // ---------- katalog
+
+    public Task<IReadOnlyList<DirectoryRow>> DirectoryAsync(DirectoryQuery q, CancellationToken ct)
+    {
+        if (q.Domains.Count == 0) return Task.FromResult<IReadOnlyList<DirectoryRow>>([]);
+        var w = new StringBuilder(d.In("domain", "@domains")); var p = new DynamicParameters(new { domains = d.List(q.Domains), offset = q.Offset, limit = q.Limit });
+        var order = "lower(coalesce(sam_name, name)), guid"; var now = DateTime.UtcNow; p.Add("cut", now.AddDays(-q.Days)); p.Add("now", now); p.Add("yes", true);
+        if (q.Types.Length > 0) { w.Append(" AND ").Append(d.In("type", "@types")); p.Add("types", d.List(q.Types)); }
+        if (!q.IncludeDeleted && q.Preset != DirectoryPresets.Deleted) w.Append(" AND deleted_at IS NULL");
+        if (!string.IsNullOrWhiteSpace(q.Text))
+        {
+            p.Add("text", $"%{Like(q.Text.Trim().ToLowerInvariant())}%");
+            w.Append(" AND (").Append(string.Join(" OR ", new[] { "sam_name", "name", "upn", "dn", "sid" }.Select(c => d.LikeCi(c, "@text")))).Append(')');
+        }
+        const string on = "enabled = @yes"; // raporty o słabych kontach dotyczą tylko włączonych
+        w.Append(q.Preset switch
+        {
+            null or "" => "",
+            DirectoryPresets.Disabled => " AND enabled <> @yes",
+            DirectoryPresets.Inactive => $" AND {on} AND last_logon_at < @cut",
+            DirectoryPresets.NeverLoggedOn => $" AND {on} AND last_logon_at IS NULL",
+            DirectoryPresets.PasswordNeverExpires => $" AND {on} AND (uac & 65536) <> 0",
+            DirectoryPresets.PasswordNotRequired => $" AND {on} AND (uac & 32) <> 0",
+            DirectoryPresets.NoPreauth => $" AND {on} AND (uac & 4194304) <> 0",
+            DirectoryPresets.UnconstrainedDelegation => $" AND {on} AND (uac & 524288) <> 0 AND (uac & 8192) = 0",
+            DirectoryPresets.Kerberoastable => $" AND {on} AND type = 'user' AND sam_name <> 'krbtgt' AND CAST(data AS {TextType}) LIKE '%\"servicePrincipalName\"%'",
+            DirectoryPresets.OldPassword => $" AND {on} AND password_set_at < @cut",
+            DirectoryPresets.AdminCount => " AND admin_count = @yes",
+            DirectoryPresets.RecentlyCreated => " AND created_at >= @cut",
+            DirectoryPresets.Deleted => " AND deleted_at IS NOT NULL",
+            DirectoryPresets.Expired => " AND expires_at < @now",
+            _ => throw new ArgumentException($"nieznany raport: {q.Preset}"),
+        });
+        order = q.Preset switch { DirectoryPresets.Inactive => "last_logon_at, guid", DirectoryPresets.OldPassword => "password_set_at, guid", DirectoryPresets.RecentlyCreated => "created_at DESC, guid", DirectoryPresets.Deleted => "deleted_at DESC, guid", _ => order };
+        return Q<DirectoryRow>($"SELECT {DirColumns} FROM directory_objects WHERE {w} ORDER BY {order}{Page}", p, ct);
+    }
+    public required string TextType { get; init; }
+
+    private Task<IReadOnlyList<DirectoryRow>> DirIn(string column, IReadOnlyCollection<string> values, CancellationToken ct) =>
+        values.Count == 0 ? Task.FromResult<IReadOnlyList<DirectoryRow>>([]) : Q<DirectoryRow>($"SELECT {DirColumns} FROM directory_objects WHERE {d.In(column, "@values")}", new { values = d.List(values) }, ct);
+    public Task<IReadOnlyList<DirectoryRow>> DirectoryBySidAsync(IReadOnlyCollection<string> sids, CancellationToken ct) => DirIn("sid", sids, ct);
+    public Task<IReadOnlyList<DirectoryRow>> DirectoryByGuidAsync(IReadOnlyCollection<string> guids, CancellationToken ct) => DirIn("guid", guids, ct);
+
+    public Task<IReadOnlyList<DirectoryRow>> MembersAsync(IReadOnlyCollection<string> groupGuids, CancellationToken ct) => groupGuids.Count == 0 ? Task.FromResult<IReadOnlyList<DirectoryRow>>([]) : Q<DirectoryRow>(
+        $"SELECT DISTINCT {string.Join(", ", DirColumns.Split(", ").Select(c => c == "data" ? $"CAST(o.data AS {TextType}) AS data" : "o." + c))} FROM directory_members m JOIN directory_objects o ON o.domain = m.domain AND lower(o.dn) = lower(m.member_dn) AND o.deleted_at IS NULL WHERE {d.In("m.group_guid", "@groupGuids")}", new { groupGuids = d.List(groupGuids) }, ct);
+
+    public Task<IReadOnlyList<DirectoryRow>> ParentsAsync(string domain, IReadOnlyCollection<string> dns, CancellationToken ct) => dns.Count == 0 ? Task.FromResult<IReadOnlyList<DirectoryRow>>([]) : Q<DirectoryRow>(
+        $"SELECT {DirColumns} FROM directory_objects WHERE deleted_at IS NULL AND guid IN (SELECT group_guid FROM directory_members WHERE domain = @domain AND {d.In("lower(member_dn)", "@dns")})", new { domain, dns = d.List(dns.Select(x => x.ToLowerInvariant()).ToArray()) }, ct);
+
+    public Task<IReadOnlyList<DomainRow>> DomainsAsync(CancellationToken ct) => Q<DomainRow>("SELECT domain, netbios, sid, synced_at, object_count, data FROM directory_domains ORDER BY domain", null, ct);
+    public Task<IReadOnlyList<AgentStatus>> AgentsAsync(CancellationToken ct) => Q<AgentStatus>("SELECT * FROM agent_status ORDER BY agent", null, ct);
+    public Task<IReadOnlyList<SourceRow>> SourcesAsync(CancellationToken ct) => Q<SourceRow>("SELECT computer, last_seen, last_event_time FROM source_status ORDER BY computer", null, ct);
+
+    // ---------- tabele panelu
+
+    public Task<IReadOnlyList<RoleAssignment>> AssignmentsAsync(CancellationToken ct) => Q<RoleAssignment>("SELECT * FROM role_assignments ORDER BY group_name, role", null, ct);
+    public Task AddAssignmentAsync(RoleAssignment a, CancellationToken ct) => X("INSERT INTO role_assignments (id, group_sid, group_name, role, domains, created_by, created_at) VALUES (@Id, @GroupSid, @GroupName, @Role, @Domains, @CreatedBy, @CreatedAt)", a, ct);
+    public async Task<bool> DeleteAssignmentAsync(string id, CancellationToken ct) => await X("DELETE FROM role_assignments WHERE id = @id", new { id }, ct) > 0;
+
+    public Task<IReadOnlyList<Setting>> SettingsAsync(CancellationToken ct) => Q<Setting>("SELECT \"key\", value, updated_by, updated_at FROM panel_settings", null, ct);
+    public async Task SetSettingAsync(Setting s, CancellationToken ct)
+    {
+        if (await X("UPDATE panel_settings SET value = @Value, updated_by = @UpdatedBy, updated_at = @UpdatedAt WHERE \"key\" = @Key", s, ct) == 0)
+            await X("INSERT INTO panel_settings (\"key\", value, updated_by, updated_at) VALUES (@Key, @Value, @UpdatedBy, @UpdatedAt)", s, ct);
+    }
+    public Task<IReadOnlyList<SavedSearch>> SavedSearchesAsync(string ownerSid, CancellationToken ct) => Q<SavedSearch>("SELECT * FROM saved_searches WHERE owner_sid = @ownerSid OR shared = @yes ORDER BY name", new { ownerSid, yes = true }, ct);
+    public Task AddSavedSearchAsync(SavedSearch s, CancellationToken ct) => X("INSERT INTO saved_searches (id, owner_sid, name, query, shared, created_at) VALUES (@Id, @OwnerSid, @Name, @Query, @Shared, @CreatedAt)", s, ct);
+    public async Task<bool> DeleteSavedSearchAsync(string id, string ownerSid, CancellationToken ct) => await X("DELETE FROM saved_searches WHERE id = @id AND owner_sid = @ownerSid", new { id, ownerSid }, ct) > 0;
+
+    public Task<IReadOnlyList<Alert>> AlertsAsync(IReadOnlyCollection<string> domains, string? status, DateTime? from, int limit, CancellationToken ct) => domains.Count == 0 ? Task.FromResult<IReadOnlyList<Alert>>([]) :
+        Q<Alert>($"SELECT * FROM alerts WHERE {d.In("domain", "@domains")}{(status is null ? "" : " AND status = @status")}{(from is null ? "" : " AND last_event >= @from")} ORDER BY last_event DESC{Page}", new { domains = d.List(domains), status, from = from?.ToUniversalTime(), offset = 0, limit }, ct);
+    public async Task<Alert?> AlertAsync(string id, CancellationToken ct) => (await Q<Alert>("SELECT * FROM alerts WHERE id = @id", new { id }, ct)).FirstOrDefault();
+
+    public async Task<bool> RaiseAlertAsync(Alert a, CancellationToken ct)
+    {
+        const string upd = "UPDATE alerts SET last_event = CASE WHEN last_event < @LastEvent THEN @LastEvent ELSE last_event END, event_count = CASE WHEN event_count < @EventCount THEN @EventCount ELSE event_count END, title = @Title, details = @Details, title_en = @TitleEn, details_en = @DetailsEn, updated_at = @UpdatedAt WHERE dedupe_key = @DedupeKey AND (event_count < @EventCount OR last_event < @LastEvent)";
+        if ((await Q<int>("SELECT count(*) FROM alerts WHERE dedupe_key = @DedupeKey", a, ct))[0] > 0) { await X(upd, a, ct); return false; }
+        await X("INSERT INTO alerts (id, dedupe_key, \"rule\", severity, domain, title, details, title_en, details_en, subject_sid, subject_name, first_event, last_event, event_count, query, status, assigned_to, created_at, updated_at) VALUES (@Id, @DedupeKey, @Rule, @Severity, @Domain, @Title, @Details, @TitleEn, @DetailsEn, @SubjectSid, @SubjectName, @FirstEvent, @LastEvent, @EventCount, @Query, @Status, @AssignedTo, @CreatedAt, @UpdatedAt)", a, ct);
+        return true;
+    }
+    public async Task UpdateAlertAsync(string id, string status, string? assignedTo, AlertNote note, CancellationToken ct)
+    {
+        await using var c = await main.OpenConnectionAsync(ct); await using var tx = await c.BeginTransactionAsync(ct);
+        await c.ExecuteAsync(new CommandDefinition("UPDATE alerts SET status = @status, assigned_to = @assignedTo, updated_at = @now WHERE id = @id", new { id, status, assignedTo, now = note.CreatedAt }, tx, cancellationToken: ct));
+        await c.ExecuteAsync(new CommandDefinition("INSERT INTO alert_notes (id, alert_id, author, status, note, created_at) VALUES (@Id, @AlertId, @Author, @Status, @Note, @CreatedAt)", note, tx, cancellationToken: ct));
+        await tx.CommitAsync(ct);
+    }
+    public Task<IReadOnlyList<AlertNote>> AlertNotesAsync(string alertId, CancellationToken ct) => Q<AlertNote>("SELECT * FROM alert_notes WHERE alert_id = @alertId ORDER BY created_at", new { alertId }, ct);
+
+    public Task AuditAsync(string? userSid, string userName, string? ip, string action, string details, CancellationToken ct) =>
+        X("INSERT INTO panel_audit (time, user_sid, user_name, ip, action, details) VALUES (@now, @userSid, @userName, @ip, @action, @details)", new { now = DateTime.UtcNow, userSid, userName, ip, action, details }, ct);
+    public Task<IReadOnlyList<PanelAuditRow>> PanelAuditAsync(long? beforeId, int limit, CancellationToken ct) =>
+        Q<PanelAuditRow>($"SELECT * FROM panel_audit{(beforeId is null ? "" : " WHERE id < @beforeId")} ORDER BY id DESC{Page}", new { beforeId, offset = 0, limit }, ct);
+
+    // ---------- retencja: panel tylko czyta i składa wnioski
+
+    public async Task<RetentionPolicy?> PolicyAsync(CancellationToken ct) => (await Q<RetentionPolicy>("SELECT archive_after_months, delete_after_months FROM retention_policy", null, ct)).FirstOrDefault();
+    public async Task<bool> FourEyesAsync(CancellationToken ct) => (await Q<string>("SELECT value FROM install_settings WHERE \"key\" = 'four_eyes'", null, ct)).FirstOrDefault() != "off";
+    public Task<IReadOnlyList<MaintenanceRequest>> RequestsAsync(CancellationToken ct) => Q<MaintenanceRequest>($"SELECT * FROM maintenance_requests ORDER BY requested_at DESC{Page}", new { offset = 0, limit = 200 }, ct);
+    public Task CreateRequestAsync(string id, string kind, string parameters, string reason, string sid, string name, CancellationToken ct) => Call("admon_request", "@id, @kind, @parameters, @reason, @sid, @name", new { id, kind, parameters, reason, sid, name }, ct);
+    public Task DecideRequestAsync(string id, bool approve, string sid, string name, CancellationToken ct) => Call("admon_decide", "@id, @approve, @sid, @name", new { id, approve, sid, name }, ct);
+    private async Task Call(string function, string parameters, object p, CancellationToken ct)
+    {
+        try { await X(d.Call(function, parameters), p, ct); }
+        catch (DbException ex) when (d.BusinessError(ex) is { } m) { throw new InvalidOperationException(m); }
+    }
+    public Task<IReadOnlyList<MaintenanceLogEntry>> MaintenanceLogAsync(CancellationToken ct) => Q<MaintenanceLogEntry>("SELECT id, time, operation, details, request_id, previous_hash, hash FROM maintenance_log ORDER BY id", null, ct);
+}

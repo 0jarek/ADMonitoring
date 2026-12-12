@@ -1,0 +1,87 @@
+using System.Net;
+using ADMonitoring.Core;
+using ADMonitoring.Server;
+using Microsoft.AspNetCore.Server.Kestrel.Https;
+
+// Jeden program, trzy usługi Windows na trzech kontach: ingest (odbiór), panel (WWW), maintenance (utrzymanie).
+// komunikaty i eksport takie same niezależnie od ustawień regionalnych serwera
+System.Globalization.CultureInfo.DefaultThreadCurrentCulture = System.Globalization.CultureInfo.DefaultThreadCurrentUICulture = System.Globalization.CultureInfo.InvariantCulture;
+var role = args.FirstOrDefault() ?? "";
+switch (role)
+{
+    case "ingest": await RunIngest(); break;
+    case "panel": await RunPanel(); break;
+    case "maintenance": await RunMaintenance(); break;
+    default: Console.Error.WriteLine("Użycie: ADMonitoring.Server ingest|panel|maintenance"); return 2;
+}
+return 0;
+
+void AddService(IServiceCollection s, string name)
+{
+    s.AddWindowsService(x => x.ServiceName = name);
+    s.Configure<Microsoft.Extensions.Logging.EventLog.EventLogSettings>(x => x.SourceName = name);     // każda usługa ma własne źródło w dzienniku Application
+}
+
+WebApplicationBuilder Web(string service)
+{
+    var b = WebApplication.CreateBuilder(new WebApplicationOptions { Args = args[1..], ContentRootPath = AppContext.BaseDirectory });
+    AddService(b.Services, service);
+    b.Services.ConfigureHttpJsonOptions(o => { o.SerializerOptions.Encoder = Json.Options.Encoder; });
+    b.WebHost.ConfigureKestrel(k => k.AddServerHeader = false);
+    return b;
+}
+
+async Task RunIngest()
+{
+    var b = Web("ADMonitoringIngest"); var o = b.Configuration.GetSection("Ingest").Get<IngestOptions>() ?? new();
+    if (o.CaThumbprint.Length == 0 || o.AllowedAgents.Length == 0) throw new InvalidOperationException("Ustaw Ingest:CaThumbprint i Ingest:AllowedAgents.");
+    b.Services.AddSingleton(StorageSetup.Ingest(b.Configuration));
+    b.Services.AddSingleton<Enricher>().AddHostedService(s => s.GetRequiredService<Enricher>());
+    b.Services.AddRequestDecompression();
+    b.Services.AddGate((s, ct) => s.GetRequiredService<IIngestStore>().IsReadyAsync(ct));
+    b.WebHost.ConfigureKestrel(k =>
+    {
+        k.Limits.MaxRequestBodySize = o.MaxRequestMB * 1024L * 1024;
+        k.ListenAnyIP(o.Port, l => l.UseHttps(h =>
+        {
+            var name = string.IsNullOrEmpty(o.CertificateName) ? Certificates.MachineName() : o.CertificateName;
+            h.ServerCertificateSelector = (_, _) => Certificates.Machine(name);
+            h.ClientCertificateMode = ClientCertificateMode.RequireCertificate;
+            h.ClientCertificateValidation = (cert, chain, errors) => Certificates.IsAllowed(cert, chain, errors, o);
+        }));
+    });
+    var app = b.Build(); app.UseGate(); app.UseRequestDecompression(); app.MapIngest(o);
+    await app.RunAsync();
+}
+
+async Task RunMaintenance()
+{
+    var b = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { Args = args[1..], ContentRootPath = AppContext.BaseDirectory });
+    AddService(b.Services, "ADMonitoringMaintenance");
+    var o = b.Configuration.GetSection("Maintenance").Get<MaintenanceOptions>() ?? new(); var access = b.Configuration.GetSection("Access").Get<AccessOptions>() ?? new();
+    var store = StorageSetup.Maintenance(b.Configuration);
+    b.Services.AddSingleton(store); b.Services.AddSingleton<IAdminCheck>(new AdLookup(access));
+    b.Services.AddSingleton(s => new MaintenanceRunner(store, s.GetRequiredService<IAdminCheck>(), s.GetRequiredService<ILogger<MaintenanceRunner>>()));
+    b.Services.AddSingleton(o); b.Services.AddHostedService<MaintenanceWorker>();
+    await b.Build().RunAsync();
+}
+
+async Task RunPanel()
+{
+    var b = Web("ADMonitoringPanel"); var o = b.Configuration.GetSection("Panel").Get<PanelOptions>() ?? new(); var access = b.Configuration.GetSection("Access").Get<AccessOptions>() ?? new();
+    if (access.Domain.Length == 0) throw new InvalidOperationException("Ustaw Access:Domain.");
+    b.Services.AddSingleton(access); b.Services.AddSingleton(StorageSetup.Panel(b.Configuration)); b.Services.AddSingleton(new AdLookup(access));
+    b.Services.AddSingleton<MonitoredDomains>(); b.Services.AddSingleton<AccessService>(); b.Services.AddHttpContextAccessor(); b.Services.AddSingleton<NameResolver>(); b.Services.AddHostedService<AlertEngine>();
+    b.Services.AddGate((s, ct) => s.GetRequiredService<IPanelStore>().IsReadyAsync(ct), s => Seed.DefaultsAsync(s.GetRequiredService<IPanelStore>(), s.GetRequiredService<AdLookup>(), access, s.GetRequiredService<ILogger<StorageGate>>()));
+    b.Services.AddPanelAuth(o); b.Services.AddResponseCompression(x => x.EnableForHttps = false);
+    b.WebHost.ConfigureKestrel(k =>
+    {
+        k.Limits.MaxRequestBodySize = 1024 * 1024; k.Limits.MaxRequestHeadersTotalSize = 64 * 1024;     // bilety Kerberos bywają duże
+        k.ListenAnyIP(o.Port, l => l.UseHttps(h => { var name = string.IsNullOrEmpty(o.CertificateName) ? Certificates.MachineName() : o.CertificateName; h.ServerCertificateSelector = (_, _) => Certificates.Machine(name); }));
+    });
+    var app = b.Build();
+    app.UsePanelSecurity(); app.UseGate(); app.UseDefaultFiles(); app.UseStaticFiles(new StaticFileOptions { OnPrepareResponse = c => c.Context.Response.Headers.CacheControl = c.Context.Request.Path.StartsWithSegments("/assets") ? "public, max-age=31536000, immutable" : "no-cache" });
+    app.UseAuthentication(); app.UseAuthorization();
+    app.MapAuth(); app.MapPanelApi(); app.MapFallback("/api/{**rest}", () => Results.NotFound()); app.MapFallbackToFile("index.html");
+    await app.RunAsync();
+}

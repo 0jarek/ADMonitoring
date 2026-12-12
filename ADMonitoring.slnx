@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/ADMonitoring.Agent/ADMonitoring.Agent.csproj" />
+    <Project Path="src/ADMonitoring.Core/ADMonitoring.Core.csproj" />
+    <Project Path="src/ADMonitoring.Server/ADMonitoring.Server.csproj" />
+    <Project Path="src/ADMonitoring.Storage/ADMonitoring.Storage.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/ADMonitoring.Tests/ADMonitoring.Tests.csproj" />
+  </Folder>
+</Solution>

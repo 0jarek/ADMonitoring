@@ -1,0 +1,259 @@
+using ADMonitoring.Core;
+using ADMonitoring.Server;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace ADMonitoring.Tests;
+
+/// <summary>Trzy połączenia, każde na swoim koncie, jak w prawdziwej instalacji.</summary>
+public sealed record Stores(IIngestStore Ingest, IPanelStore Panel, IMaintenanceStore Maintenance);
+
+/// <summary>Wymagania wobec każdego silnika bazy. Nowy silnik: klasa pochodna z Create, Exec i OwnerScalar.</summary>
+public abstract class StoreContract
+{
+    protected abstract Task<Stores> Create(bool fourEyes = true);
+    /// <summary>Wykonuje SQL na koncie o podanej roli: ingest, panel albo owner.</summary>
+    protected abstract Task Exec(string role, string sql);
+
+    private static readonly DateTime T0 = new(2026, 12, 11, 10, 0, 0, DateTimeKind.Utc);
+    private static readonly string[] Contoso = ["contoso.test"];
+    private static AuditEvent E(long id, DateTime? t = null, int fixture = 4728) => EventParser.Parse(ParserTests.Xml(fixture), new() { SkipMachineLogons = false })! with { RecordId = id, Time = t ?? T0, Computer = "CONTOSO-DC01.contoso.test", Domain = "contoso.test" };
+    private static AuditEvent Fail(long id, DateTime t, string user, string ip = "10.0.0.9", string? sid = null) => E(id, t, 4625) with { ActorName = user, ActorSid = sid, SourceIp = ip };
+
+    private sealed class Admins(params string[] sids) : IAdminCheck { public Task<bool> IsAdminAsync(string sid, CancellationToken ct) => Task.FromResult(sids.Contains(sid)); }
+    private static MaintenanceRunner Runner(Stores s, params string[] admins) => new(s.Maintenance, new Admins(admins), NullLogger<MaintenanceRunner>.Instance);
+
+    // ---------- eventy
+
+    [SkippableFact]
+    public async Task Repeated_batch_adds_nothing()
+    {
+        var s = await Create(); var b = new[] { E(1), E(2), E(3) };
+        Assert.Equal(new IngestResult(3, 3), await s.Ingest.InsertAsync(b, default));
+        Assert.Equal(new IngestResult(4, 1), await s.Ingest.InsertAsync([.. b, E(4)], default));
+        Assert.Equal(new IngestResult(2, 1), await s.Ingest.InsertAsync([E(9), E(9)], default));
+        Assert.Equal(5, await s.Panel.CountAsync(new() { Domains = Contoso }, default));
+    }
+
+    [SkippableFact]
+    public async Task Same_record_number_on_another_computer_or_time_is_a_new_event()
+    {
+        var s = await Create();
+        Assert.Equal(3, (await s.Ingest.InsertAsync([E(1), E(1) with { Computer = "INNY.contoso.test" }, E(1, new(2025, 1, 31, 23, 59, 59, DateTimeKind.Utc))], default)).Inserted);
+    }
+
+    [SkippableFact]
+    public async Task Concurrent_batches_do_not_duplicate()
+    {
+        var s = await Create(); var b = Enumerable.Range(1, 200).Select(i => E(i)).ToArray();
+        Assert.Equal(200, (await Task.WhenAll(Enumerable.Range(0, 5).Select(_ => s.Ingest.InsertAsync(b, default)))).Sum(x => x.Inserted));
+    }
+
+    [SkippableFact]
+    public async Task Ingest_can_only_append()
+    {
+        var s = await Create(); await s.Ingest.InsertAsync([E(1)], default);
+        foreach (var sql in new[] { "SELECT count(*) FROM events", "UPDATE events SET computer = 'x'", "DELETE FROM events", "DROP TABLE events", "DELETE FROM directory_objects", "UPDATE retention_policy SET delete_after_months = 1" }) await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => Exec("ingest", sql));
+        Assert.Equal(1, await s.Panel.CountAsync(new() { Domains = Contoso }, default));
+    }
+
+    [SkippableFact]
+    public async Task Ingest_sees_only_directory_config_and_keeps_agent_certificate()
+    {
+        var s = await Create();
+        Assert.Null(await s.Ingest.DirectoryConfigAsync(default));
+        await s.Panel.SetSettingAsync(new("directory", "{\"enabled\":false}", "x", DateTime.UtcNow), default);
+        await s.Panel.SetSettingAsync(new("rule.brute_force", "{}", "x", DateTime.UtcNow), default);
+        Assert.Equal("{\"enabled\":false}", await s.Ingest.DirectoryConfigAsync(default));
+        foreach (var sql in new[] { "SELECT count(*) FROM panel_settings", "UPDATE panel_settings SET value = 'x'" }) await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => Exec("ingest", sql));
+        await s.Ingest.SaveStatusAsync(new() { Agent = "a", Version = "1", SentAt = DateTime.UtcNow, Certificate = "QUJD" }, default);
+        await s.Ingest.SaveStatusAsync(new() { Agent = "a", Version = "1", SentAt = DateTime.UtcNow }, default);
+        Assert.Equal("QUJD", (await s.Panel.AgentsAsync(default)).Single().Certificate);
+    }
+
+    [SkippableFact]
+    public async Task Panel_cannot_touch_events_or_policy_or_its_audit()
+    {
+        var s = await Create(); await s.Ingest.InsertAsync([E(1)], default); await s.Panel.AuditAsync("S-1", "a", null, "login", "", default);
+        foreach (var sql in new[] { "UPDATE events SET computer = 'x'", "DELETE FROM events", "DROP TABLE events", "UPDATE retention_policy SET delete_after_months = 1", "DELETE FROM panel_audit", "UPDATE maintenance_requests SET status = 'approved'", "DELETE FROM maintenance_log", "UPDATE install_settings SET value = 'off'", "DELETE FROM agent_status" })
+            await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => Exec("panel", sql));
+    }
+
+    [SkippableFact]
+    public async Task Even_the_owner_cannot_edit_events_logs_or_the_two_admin_switch()
+    {
+        var s = await Create(); await s.Ingest.InsertAsync([E(1)], default); await s.Panel.AuditAsync("S-1", "a", null, "login", "", default);
+        foreach (var sql in new[] { "UPDATE events SET computer = 'x'", "DELETE FROM events", "DELETE FROM panel_audit", "UPDATE maintenance_log SET details = 'x'", "DELETE FROM maintenance_log", "UPDATE install_settings SET value = 'off'", "DELETE FROM install_settings" })
+            await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => Exec("owner", sql));
+        await s.Maintenance.InitializeAsync(false, new(1, 2), default);     // ponowna instalacja z inną konfiguracją
+        Assert.True(await s.Maintenance.FourEyesAsync(default)); Assert.Equal(new(12, 24), await s.Maintenance.PolicyAsync(default));
+    }
+
+    // ---------- zapytania panelu
+
+    [SkippableFact]
+    public async Task Filters_and_scopes()
+    {
+        var s = await Create(); var other = E(50) with { Domain = "fabrikam.test", Computer = "FABRIKAM-DC01.fabrikam.test" };
+        await s.Ingest.InsertAsync([E(1), E(2, T0.AddMinutes(1)), other, Fail(60, T0, "jan", sid: "S-1-5-21-1-2-3-1001"), E(70, T0, 5136), E(71, T0, 4624)], default);
+        var q = new EventQuery { Domains = Contoso };
+        Assert.Equal(5, await s.Panel.CountAsync(q, default));
+        Assert.Equal(0, await s.Panel.CountAsync(q with { Domains = [] }, default));
+        var e = E(1);
+        (EventQuery, int)[] cases = [(q with { Categories = ["group"] }, 2), (q with { Sid = e.MemberSid }, 2), (q with { Target = "domain admins" }, 2), (q with { Target = "test.admin", Categories = ["group"] }, 2), (q with { Target = "Dom*", Categories = ["group"] }, 2), (q with { Actor = "JAN" }, 1), (q with { Actor = "j*" }, 1), (q with { ActorSid = "S-1-5-21-1-2-3-1001" }, 1),
+            (q with { Ip = "10.0.0.9" }, 1), (q with { Success = false }, 1), (q with { EventIds = [4624, 4625] }, 2), (q with { From = T0.AddSeconds(30) }, 1), (q with { To = T0.AddSeconds(30) }, 4), (q with { Text = "DOMAIN adm" }, 2), (q with { Text = "100%_[" }, 0), (q with { LogonTypes = [3], Actions = ["logon_failed"] }, 1), (q with { Statuses = ["0xc000006a"] }, 1),
+            (q with { Computer = "contoso-dc01.contoso.test" }, 5), (q with { TargetSids = [e.TargetSid!] }, 2), (q with { Actor = "x'; DROP TABLE events; --" }, 0), (q with { ObjectGuid = E(1, fixture: 5136).ObjectGuid, CorrelationId = E(1, fixture: 5136).CorrelationId, ObjectDn = E(1, fixture: 5136).ObjectDn, Attributes = [E(1, fixture: 5136).Attribute!] }, 1), (q with { Host = "*", ExcludeMachineActors = true, LogonId = "0x0" }, 0)];
+        foreach (var (c, n) in cases) Assert.True(n == await s.Panel.CountAsync(c, default), $"{System.Text.Json.JsonSerializer.Serialize(c)}: oczekiwano {n}, jest {await s.Panel.CountAsync(c, default)}");
+
+        var p1 = await s.Panel.EventsAsync(q, null, 3, true, default); var p2 = await s.Panel.EventsAsync(q, new(p1[^1].Time, p1[^1].Id), 3, true, default);
+        Assert.Equal(5, p1.Concat(p2).Select(r => r.Id).Distinct().Count()); Assert.Equal(DateTimeKind.Utc, p1[0].Time.Kind);
+        var full = await s.Panel.EventAsync(p1[0].Id, p1[0].Time, Contoso, default);
+        Assert.Contains("<Event", full!.Xml); Assert.Contains("TargetUserName", full.Data);
+        Assert.Null(await s.Panel.EventAsync(p1[0].Id, p1[0].Time, ["fabrikam.test"], default));
+        foreach (var by in new[] { "category", "action", "domain", "success" }) foreach (var daily in new[] { true, false }) Assert.Equal(5, (await s.Panel.TimelineAsync(q, by, daily, default)).Sum(b => b.Count));
+        foreach (var by in new[] { "actor", "target", "member", "ip", "host", "computer", "status", "action", "category", "domain", "object", "attribute", "eventId", "logonType" }) await s.Panel.TopAsync(q, by, 5, default);
+        Assert.Equal(2, (await s.Panel.TopAsync(q with { Categories = ["group"] }, "target", 5, default))[0].Count);
+        Assert.Contains(await s.Panel.NamesOfSidAsync(e.TargetSid!, Contoso, default), n => n.Name == "domain admins");
+        Assert.Equal(6, (await s.Panel.NewEventsAsync(0, 100, default)).Count); Assert.True(await s.Panel.MaxEventIdAsync(default) >= 6);
+    }
+
+    [SkippableFact]
+    public async Task Session_origin_is_the_latest_logon_before_the_change()
+    {
+        var s = await Create(); AuditEvent L(long id, DateTime t, string ip) => E(id, t, 4624) with { ActorLogonId = "0xabc", SourceIp = ip };
+        await s.Ingest.InsertAsync([L(1, T0.AddHours(-3), "10.0.0.1"), L(2, T0.AddHours(-1), "10.0.0.2"), L(3, T0.AddHours(1), "10.0.0.3")], default);
+        var o = await s.Panel.OriginsAsync([("CONTOSO-DC01.contoso.test", "0xabc", T0)], default);
+        Assert.Equal("10.0.0.2", o.Where(x => x.Time <= T0).MaxBy(x => x.Time)!.Ip);
+    }
+
+    // ---------- katalog
+
+    private static DirectoryObject Obj(string guid, string type, string name, string dn, string? sid = null, int? uac = null, params string[] members) => new() { Guid = guid, Type = type, Name = name, SamName = name, Dn = dn, Sid = sid, Uac = uac, Enabled = uac is null ? null : (uac & 2) == 0, Members = type == "group" ? [.. members] : null, Data = new() { ["description"] = "o'pis", ["servicePrincipalName"] = "HTTP/x" }, LastLogonAt = T0.AddYears(-1), PasswordSetAt = T0.AddYears(-2), CreatedAt = DateTime.UtcNow.AddDays(-1) };
+
+    [SkippableFact]
+    public async Task Directory_snapshot_membership_and_deleted_accounts()
+    {
+        var s = await Create();
+        var jan = Obj("{1}", "user", "jan", "CN=Jan,DC=contoso,DC=test", "S-1-5-21-9-1", 512 | 0x10000 | 0x400000); var grp = Obj("{2}", "group", "Admini", "CN=Admini,DC=contoso,DC=test", "S-1-5-21-9-512", null, "CN=JAN,DC=contoso,DC=test"); var ewa = Obj("{3}", "user", "ewa", "CN=Ewa,DC=contoso,DC=test", "S-1-5-21-9-3", 514);
+        async Task<bool> Sync(string snap, int count, params DirectoryObject[] o) { await s.Ingest.SaveDirectoryAsync(new("a", "contoso.test", snap, [.. o]), default); return await s.Ingest.CompleteDirectoryAsync(new("a", "contoso.test", snap, "CONTOSO", "S-1-5-21-9", count, new() { ["minPwdLength"] = "7" }), default); }
+        Assert.True(await Sync("s1", 3, jan, grp, ewa));
+        Assert.Equal("jan", Assert.Single(await s.Panel.MembersAsync(["{2}"], default)).SamName); Assert.Equal("{2}", Assert.Single(await s.Panel.ParentsAsync("contoso.test", [jan.Dn], default)).Guid);
+        Assert.Contains(await s.Ingest.IdentitiesAsync(default), i => i is { NetBios: "CONTOSO", SamName: "jan", Sid: "S-1-5-21-9-1" });
+        Assert.False(await Sync("s2", 99, jan));        // niepełna migawka niczego nie usuwa
+        Assert.Equal(3, (await s.Panel.DirectoryAsync(new() { Domains = Contoso }, default)).Count);
+        Assert.True(await Sync("s3", 2, jan, grp));
+        Assert.Equal("ewa", Assert.Single(await s.Panel.DirectoryAsync(new() { Domains = Contoso, Preset = "deleted" }, default)).SamName);
+        Assert.Equal("ewa", Assert.Single(await s.Panel.DirectoryBySidAsync(["S-1-5-21-9-3"], default)).SamName);
+        foreach (var (p, n) in new[] { ("disabled", 0), ("inactive", 1), ("never_logged_on", 0), ("password_never_expires", 1), ("password_not_required", 0), ("no_preauth", 1), ("unconstrained_delegation", 0), ("kerberoastable", 1), ("old_password", 1), ("admin_count", 0), ("recently_created", 2), ("expired", 0) })
+            Assert.True(n == (await s.Panel.DirectoryAsync(new() { Domains = Contoso, Preset = p }, default)).Count, p);
+        Assert.Single(await s.Panel.DirectoryAsync(new() { Domains = Contoso, Text = "JAN", Types = ["user"] }, default));
+        Assert.Equal(2, (await s.Panel.DomainsAsync(default))[0].ObjectCount);
+    }
+
+    // ---------- tabele panelu
+
+    [SkippableFact]
+    public async Task Panel_tables_round_trip()
+    {
+        var s = await Create(); var now = new DateTime(2026, 12, 11, 12, 0, 0, DateTimeKind.Utc);
+        await s.Panel.AddAssignmentAsync(new() { Id = "1", GroupSid = "S-1", GroupName = "g", Role = "viewer", Domains = "*", CreatedBy = "a", CreatedAt = now }, default);
+        Assert.Equal(now, Assert.Single(await s.Panel.AssignmentsAsync(default)).CreatedAt); Assert.True(await s.Panel.DeleteAssignmentAsync("1", default));
+        await s.Panel.SetSettingAsync(new("k", "1", "a", now), default); await s.Panel.SetSettingAsync(new("k", "2", "a", now), default); Assert.Equal("2", Assert.Single(await s.Panel.SettingsAsync(default)).Value);
+        await s.Panel.AddSavedSearchAsync(new() { Id = "1", OwnerSid = "S-1", Name = "n", Query = "q", Shared = true, CreatedAt = now }, default);
+        Assert.Single(await s.Panel.SavedSearchesAsync("S-2", default)); Assert.False(await s.Panel.DeleteSavedSearchAsync("1", "S-2", default));
+        var a = new Alert { Id = "1", DedupeKey = "k", Rule = "r", Severity = "high", Domain = "contoso.test", Title = "t", Details = "d", FirstEvent = now, LastEvent = now, EventCount = 1, CreatedAt = now, UpdatedAt = now };
+        Assert.True(await s.Panel.RaiseAlertAsync(a, default)); Assert.False(await s.Panel.RaiseAlertAsync(a with { Id = "2", EventCount = 5 }, default));
+        await s.Panel.UpdateAlertAsync("1", "closed", "ja", new() { Id = "n", AlertId = "1", Author = "ja", Status = "closed", Note = "ok", CreatedAt = now }, default);
+        var got = Assert.Single(await s.Panel.AlertsAsync(Contoso, "closed", now.AddDays(-1), 10, default)); Assert.Equal((5, "ja"), (got.EventCount, got.AssignedTo)); Assert.Single(await s.Panel.AlertNotesAsync("1", default)); Assert.Empty(await s.Panel.AlertsAsync(["fabrikam.test"], null, null, 10, default));
+        await s.Ingest.SaveStatusAsync(new() { Agent = "w", Version = "1", SentAt = now }, default); await s.Ingest.SaveStatusAsync(new() { Agent = "w", Version = "1", SentAt = now, Position = 7, CertificateExpires = now }, default);
+        Assert.Equal(7, Assert.Single(await s.Panel.AgentsAsync(default)).Position);
+        await s.Ingest.InsertAsync([E(1)], default); Assert.Equal(T0, Assert.Single(await s.Panel.SourcesAsync(default)).LastEventTime);
+        await s.Panel.AuditAsync("S", "u", "1.1.1.1", "x", "y", default); Assert.Single(await s.Panel.PanelAuditAsync(null, 10, default)); Assert.True(await s.Panel.IsReadyAsync(default)); Assert.True(await s.Ingest.IsReadyAsync(default));
+    }
+
+    // ---------- retencja i dwóch administratorów
+
+    [SkippableFact]
+    public async Task Policy_archives_then_deletes_whole_months()
+    {
+        var s = await Create(); var now = new DateTime(2026, 12, 11, 0, 0, 0, DateTimeKind.Utc);
+        await s.Ingest.InsertAsync([E(1, now.AddDays(-1)), E(2, new(2025, 11, 30, 23, 0, 0, DateTimeKind.Utc)), E(3, new(2025, 12, 1, 1, 0, 0, DateTimeKind.Utc)), E(4, new(2024, 11, 5, 0, 0, 0, DateTimeKind.Utc))], default);
+        await Runner(s).RunPolicyAsync(now, default);
+        var q = new EventQuery { Domains = Contoso };
+        Assert.Equal(2, await s.Panel.CountAsync(q, default));                                  // 2025-12 skończył się niecałe 12 miesięcy temu
+        Assert.Equal(3, (await s.Panel.EventsAsync(q, null, 10, true, default)).Count);          // 2025-11 w archiwum, 2024-11 usunięty
+        Assert.Equal([new DateOnly(2025, 11, 1)], await s.Maintenance.MonthsAsync(true, default));
+        // spóźniony event z zarchiwizowanego miesiąca dołącza do archiwum, powtórka nie tworzy dubla
+        await s.Ingest.InsertAsync([E(2, new(2025, 11, 30, 23, 0, 0, DateTimeKind.Utc)), E(9, new(2025, 11, 30, 23, 0, 0, DateTimeKind.Utc))], default);
+        await Runner(s).RunPolicyAsync(now, default);
+        Assert.Equal(4, (await s.Panel.EventsAsync(q, null, 10, true, default)).Count);
+        var log = await s.Panel.MaintenanceLogAsync(default); Assert.True(LogChain.IsIntact(log)); Assert.Contains(log, l => l.Operation == "retention"); Assert.Contains(log, l => l.Operation == "archive");
+        Assert.False(LogChain.IsIntact(log.Where(l => l.Id != 2))); Assert.False(LogChain.IsIntact(log.Select(l => l.Id == 2 ? l with { Details = "x" } : l)));
+    }
+
+    [SkippableFact]
+    public async Task Purge_needs_a_second_administrator()
+    {
+        var s = await Create(); var now = new DateTime(2026, 12, 11, 0, 0, 0, DateTimeKind.Utc); var q = new EventQuery { Domains = Contoso };
+        await s.Ingest.InsertAsync([E(1, now.AddDays(-1)), E(2, now.AddMonths(-2))], default);
+        await s.Panel.CreateRequestAsync("r1", "purge", "{\"before\":\"2026-12\"}", "porządki", "S-A", "ala", default);
+        await Runner(s, "S-A", "S-B").RunRequestsAsync(now, default); Assert.Equal(2, await s.Panel.CountAsync(q, default));       // sam wniosek nic nie robi
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => s.Panel.DecideRequestAsync("r1", true, "S-A", "ala", default)); Assert.Contains("inny administrator", ex.Message);
+        await s.Panel.DecideRequestAsync("r1", true, "S-B", "bob", default);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => s.Panel.DecideRequestAsync("r1", false, "S-B", "bob", default));
+        await Runner(s, "S-A", "S-B").RunRequestsAsync(now, default);
+        Assert.Equal(1, await s.Panel.CountAsync(q, default)); Assert.Equal("executed", (await s.Panel.RequestsAsync(default))[0].Status);
+    }
+
+    [SkippableFact]
+    public async Task Request_fails_when_an_approver_is_no_longer_an_administrator()
+    {
+        var s = await Create();
+        await s.Panel.CreateRequestAsync("r1", "change_retention", "{\"archiveAfterMonths\":1,\"deleteAfterMonths\":2}", "krótsza retencja", "S-A", "ala", default); await s.Panel.DecideRequestAsync("r1", true, "S-B", "bob", default);
+        await Runner(s, "S-A").RunRequestsAsync(DateTime.UtcNow, default);
+        Assert.Equal("failed", (await s.Panel.RequestsAsync(default))[0].Status); Assert.Equal(new(12, 24), await s.Maintenance.PolicyAsync(default));
+    }
+
+    [SkippableFact]
+    public async Task Approved_retention_change_applies_and_forever_is_possible()
+    {
+        var s = await Create();
+        await s.Panel.CreateRequestAsync("r1", "change_retention", "{\"archiveAfterMonths\":6,\"deleteAfterMonths\":null}", "na zawsze", "S-A", "ala", default); await s.Panel.DecideRequestAsync("r1", true, "S-B", "bob", default);
+        await Runner(s, "S-A", "S-B").RunRequestsAsync(DateTime.UtcNow, default);
+        Assert.Equal(new(6, null), await s.Panel.PolicyAsync(default));
+    }
+
+    [SkippableFact]
+    public async Task Switch_off_at_install_allows_one_administrator()
+    {
+        var s = await Create(fourEyes: false);
+        Assert.False(await s.Panel.FourEyesAsync(default));
+        await s.Panel.CreateRequestAsync("r1", "change_retention", "{\"archiveAfterMonths\":null,\"deleteAfterMonths\":3}", "instalacja z jednym administratorem", "S-A", "ala", default);
+        await Runner(s, "S-A").RunRequestsAsync(DateTime.UtcNow, default);
+        Assert.Equal(new(null, 3), await s.Panel.PolicyAsync(default));
+    }
+
+    // ---------- alerty
+
+    [SkippableFact]
+    public async Task Alerts_fire_once()
+    {
+        var s = await Create(); var now = DateTime.UtcNow; now = now.AddTicks(-(now.Ticks % TimeSpan.TicksPerSecond)); var t = now.AddMinutes(-20); long id = 1;
+        List<AuditEvent> l = [E(id++, t), E(id++, t, 1102) with { Computer = "CONTOSO-DC01.contoso.test" }];
+        for (var i = 0; i < 9; i++) l.Add(Fail(id++, t.AddSeconds(i * 10), $"user{i}"));                                       // spray
+        for (var i = 0; i < 12; i++) l.Add(Fail(id++, t.AddSeconds(i * 7), "ofiara", "10.0.0.66", "S-1-5-21-7-7"));            // zgadywanie
+        l.Add(E(id++, t.AddMinutes(3), 4624) with { ActorSid = "S-1-5-21-7-7", ActorName = "ofiara", SourceIp = "10.0.0.66" });
+        l.Add(E(id++, t, 4720) with { TargetSid = "S-1-5-21-7-8", TargetName = "tmp" }); l.Add(E(id++, t.AddMinutes(5), 4720) with { Action = "user_deleted", EventId = 4726, TargetSid = "S-1-5-21-7-8", TargetName = "tmp" });
+        for (var i = 0; i < 5; i++) l.Add(E(id++, t.AddSeconds(i), 4740) with { TargetSid = $"S-{i}", TargetName = $"u{i}" });
+        l.Add(E(id++, t, 5136) with { Attribute = "nTSecurityDescriptor", ValueChange = "deleted", CorrelationId = "c1", AttributeValue = "O:DAG:DAD:AI(A;;GA;;;SY)" }); l.Add(E(id++, t, 5136) with { Attribute = "nTSecurityDescriptor", ValueChange = "added", CorrelationId = "c1", AttributeValue = "O:DAG:DAD:AI(A;;GA;;;SY)(OA;;CR;1131f6ad-9c07-11d1-f79f-00c04fc2dcd2;;S-1-5-21-7-7)" });
+        // wiek hasła: wymuszenie zmiany i zaraz jego wyłączenie (alert) oraz zwykły reset hasła z 4724 (bez alertu)
+        AuditEvent Pls(long i, DateTime at, string sid, string v) { var e = E(i, at, 4738); return e with { TargetSid = sid, TargetName = "u" + sid[^1], Data = new(e.Data) { ["PasswordLastSet"] = v } }; }
+        l.Add(Pls(id++, t, "S-1-5-21-7-9", "%%1794")); l.Add(Pls(id++, t.AddSeconds(3), "S-1-5-21-7-9", "11.12.2026 10:00:03"));
+        l.Add(E(id++, t, 4738) with { EventId = 4724, Action = "password_reset", TargetSid = "S-1-5-21-7-6" }); l.Add(Pls(id++, t, "S-1-5-21-7-6", "11.12.2026 10:00:00"));
+        await s.Ingest.InsertAsync(l, default);
+        for (var run = 0; run < 2; run++) while (await new AlertEngine(s.Panel, new(s.Panel), NullLogger<AlertEngine>.Instance).RunAsync(now, default)) { }
+        var rules = (await s.Panel.AlertsAsync(Contoso, null, null, 100, default)).GroupBy(a => a.Rule).ToDictionary(g => g.Key, g => g.Count());
+        foreach (var r in new[] { "privileged_member_added", "log_cleared", "password_spray", "brute_force", "success_after_failures", "short_lived_account", "mass_lockout", "dangerous_acl", "password_age_reset" }) Assert.True(rules.GetValueOrDefault(r) == 1, $"{r}: {rules.GetValueOrDefault(r)}");
+        var age = (await s.Panel.AlertsAsync(Contoso, null, null, 100, default)).Single(a => a.Rule == "password_age_reset");
+        Assert.Equal("S-1-5-21-7-9", age.SubjectSid); Assert.StartsWith("Najpierw wymuszono", age.Details);
+    }
+}

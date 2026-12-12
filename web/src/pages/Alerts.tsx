@@ -1,0 +1,56 @@
+import { useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { api, qs, useApi, type Alert, type Rule } from '../api';
+import { lang, tr } from '../i18n';
+import { alertStatuses, severities } from '../labels';
+import { L, useScope } from '../scope';
+import { Drawer, Err, n, Sev, State, Time } from '../ui';
+
+/** Alert prowadzi do zdarzeń, które go wywołały. Bez własnego czasu: od doby przed do godziny po. */
+export function alertLink(a: Alert) {
+  const q = JSON.parse(a.query) as Record<string, string>; const { from, to, domain, ...rest } = q;
+  return '/zdarzenia' + qs({ ...rest, d: domain, t: 'c', f: from ?? new Date(+new Date(a.firstEvent) - 3600e3).toISOString(), u: to ?? new Date(+new Date(a.lastEvent) + 3600e3).toISOString() });
+}
+
+export function Alerts() {
+  const [sp, setSp] = useSearchParams(); const s = useScope(); const status = sp.get('status') ?? 'open', sev = sp.get('severity') ?? '', rule = sp.get('rule') ?? ''; const [open, setOpen] = useState<string | null>(null);
+  const put = (k: string, v: string) => { const x = new URLSearchParams(sp); if (v) x.set(k, v); else x.delete(k); setSp(x); };
+  const days = Math.max(1, Math.ceil((Date.now() - +s.from) / 86400e3)); const r = useApi<Alert[]>('/alerts' + qs({ status: status === 'all' ? '' : status, domain: s.domains, days: status === 'open' || status === 'in_progress' ? undefined : days }), 60);
+  const rows = r.data?.filter(a => (!sev || a.severity === sev) && (!rule || a.rule === rule)); const count = (k: 'severity' | 'rule') => Object.entries((r.data ?? []).reduce<Record<string, number>>((m, a) => ({ ...m, [a[k]]: (m[a[k]] ?? 0) + 1 }), {})).sort((a, b) => b[1] - a[1]);
+  return <>
+    <div className="head"><h1>{tr('Alerty', 'Alerts')}</h1></div>
+    <div className="tabs">{Object.entries({ ...alertStatuses, all: tr('Wszystkie', 'All') }).map(([k, v]) => <button key={k} className={status === k ? 'on' : ''} onClick={() => put('status', k)}>{k === 'open' ? tr('Nowe', 'New') : k === 'closed' ? tr('Zamknięte', 'Closed') : k === 'false_positive' ? tr('Fałszywe alarmy', 'False positives') : v}</button>)}</div>
+    <div className="chips">{Object.keys(severities).slice(0, 3).map(k => <button key={k} className={'chip' + (sev === k ? ' on' : '')} aria-pressed={sev === k} onClick={() => put('severity', sev === k ? '' : k)}><Sev s={k} /> {count('severity').find(x => x[0] === k)?.[1] ?? 0}</button>)}
+      <select style={{ width: 'auto' }} aria-label={tr('Reguła', 'Rule')} value={rule} onChange={e => put('rule', e.target.value)}><option value="">{tr('Wszystkie reguły', 'All rules')}</option>{count('rule').map(([k, c]) => <option key={k} value={k}>{ruleNames[k] ?? k} ({c})</option>)}</select></div>
+    <div className="card flush"><State {...r} empty={rows && !rows.length} none={status === 'open' ? tr('Nie ma nowych alertów.', 'There are no new alerts.') : tr('Brak alertów dla tych filtrów.', 'No alerts match these filters.')}><div className="tw"><table><thead><tr><th>{tr('Ważność', 'Severity')}</th><th>Alert</th><th>{tr('Domena', 'Domain')}</th><th className="num">{tr('Zdarzeń', 'Events')}</th><th>{tr('Ostatnio', 'Last')}</th><th>Status</th></tr></thead><tbody>
+      {rows?.map(a => <tr key={a.id} className={'row' + (open === a.id ? ' on' : '')} tabIndex={0} onClick={() => setOpen(a.id)} onKeyDown={e => { if (e.key === 'Enter') setOpen(a.id); }}><td><Sev s={a.severity} /></td><td className="wrap"><b>{a.title}</b><div className="muted small">{a.details.length > 220 ? a.details.slice(0, 220) + '…' : a.details}</div></td><td className="nowrap">{a.domain}</td><td className="num">{n(a.eventCount)}</td><td><Time t={a.lastEvent} /></td><td className="nowrap">{alertStatuses[a.status]}{a.assignedTo && <div className="muted small">{a.assignedTo}</div>}</td></tr>)}
+    </tbody></table></div></State></div>
+    {open && <AlertDrawer key={open} id={open} onClose={() => setOpen(null)} onChange={r.reload} />}
+  </>;
+}
+export const ruleNames: Record<string, string> = lang === 'en' ? { privileged_member_added: 'Privileged group', dangerous_acl: 'Dangerous permissions', log_cleared: 'Log cleared', sid_history: 'SID history', password_spray: 'Password spray', brute_force: 'Password guessing', success_after_failures: 'Success after failures', kerberoasting: 'Kerberoasting', mass_lockout: 'Mass lockouts', preauth_disabled: 'Preauth disabled', short_lived_account: 'Short-lived account', service_on_dc: 'Service on DC', dsrm_password: 'DSRM password', trust_changed: 'Trust', policy_changed: 'Policy change', gpo_changed: 'GPO change', spn_added: 'SPN added', task_on_dc: 'Task on DC', source_silent: 'Silent source', agent_problem: 'WEC agent' }
+  : { privileged_member_added: 'Grupa uprzywilejowana', dangerous_acl: 'Niebezpieczne uprawnienia', log_cleared: 'Wyczyszczony dziennik', sid_history: 'Historia SID', password_spray: 'Password spray', brute_force: 'Zgadywanie hasła', success_after_failures: 'Sukces po błędach', kerberoasting: 'Kerberoasting', mass_lockout: 'Masowe blokady', preauth_disabled: 'Wyłączone preauth', short_lived_account: 'Krótkotrwałe konto', service_on_dc: 'Usługa na DC', dsrm_password: 'Hasło DSRM', trust_changed: 'Relacja zaufania', policy_changed: 'Zmiana polityki', gpo_changed: 'Zmiana GPO', spn_added: 'Dodany SPN', task_on_dc: 'Zadanie na DC', source_silent: 'Cisza źródła', agent_problem: 'Agent WEC' };
+
+/** Co robi każdy przycisk obsługi. Status alertu: Nowy → W toku → Zamknięty albo Fałszywy alarm. */
+const actionsHelp: [string, string, string][] = [
+  ['in_progress', tr('Zajmę się tym', 'I will handle it'), tr('alert dostaje status „W toku” i Twoją nazwę, żeby inni wiedzieli, że ktoś go już sprawdza.', 'the alert becomes “In progress” with your name, so others know someone is already checking it.')],
+  ['closed', tr('Wyjaśnione, zamknij', 'Resolved, close'), tr('sprawdzone: zmiana była zamierzona albo problem usunięto. Alert znika z listy nowych.', 'checked: the change was intended or the problem was fixed. The alert leaves the new list.')],
+  ['false_positive', tr('Fałszywy alarm', 'False positive'), tr('reguła zadziałała niepotrzebnie. Takie alerty widać osobno, co pomaga dostroić reguły.', 'the rule fired needlessly. These alerts are listed separately, which helps tune the rules.')],
+];
+
+function AlertDrawer({ id, onClose, onChange }: { id: string; onClose: () => void; onChange: () => void }) {
+  const r = useApi<{ alert: Alert; rule: Rule | null; notes: { id: string; author: string; status: string; note: string; createdAt: string }[]; canHandle: boolean }>(`/alerts/${id}`); const [note, setNote] = useState(''); const [err, setErr] = useState<string>(); const a = r.data?.alert;
+  const send = (status: string) => { setErr(undefined); api(`/alerts/${id}`, 'POST', { status, note }).then(() => { setNote(''); r.reload(); onChange(); }, e => setErr(e.message)); };
+  const done = a && (a.status === 'closed' || a.status === 'false_positive'); const shown = actionsHelp.filter(([k]) => a && a.status !== k && !(done && k !== 'in_progress'));
+  return <Drawer onClose={onClose} title={a ? <><h2>{a.title}</h2><div className="chips small muted" style={{ marginTop: 4 }}><Sev s={a.severity} /><span>{a.domain}</span><span>{alertStatuses[a.status]}</span></div></> : <h2>Alert</h2>}><State loading={r.loading} error={r.error} empty={a ? false : undefined}>{a && <div style={{ display: 'grid', gap: 20 }}>
+    <section><p className="wrap">{a.details}</p>{r.data!.rule && <p className="muted">{r.data!.rule.description}</p>}<dl className="facts"><dt>{tr('Pierwsze zdarzenie', 'First event')}</dt><dd><Time t={a.firstEvent} /></dd><dt>{tr('Ostatnie zdarzenie', 'Last event')}</dt><dd><Time t={a.lastEvent} /></dd>{a.subjectSid && <><dt>{tr('Dotyczy', 'Subject')}</dt><dd><L to={`/tozsamosc/${a.subjectSid}`}>{a.subjectName ?? a.subjectSid}</L></dd></>}<dt>Status</dt><dd>{alertStatuses[a.status]}{a.assignedTo && <span className="muted"> · {tr('zajmuje się', 'handled by')} {a.assignedTo}</span>}</dd></dl>
+      {a.query !== '{}' && <div><L className="btn" to={alertLink(a)}>{tr('Pokaż zdarzenia', 'Show events')}</L></div>}</section>
+    {r.data!.canHandle ? <section><h3>{tr('Obsługa alertu', 'Handling')}</h3><Err e={err} />
+      <label className="field">{tr('Notatka (nieobowiązkowa)', 'Note (optional)')}<textarea placeholder={tr('Co sprawdzono i co ustalono? Notatka zostaje w historii alertu.', 'What was checked and found? The note stays in the alert history.')} value={note} maxLength={2000} onChange={e => setNote(e.target.value)} /></label>
+      <div className="chips">{shown.map(([k, label], i) => <button key={k} className={'btn' + (i === 0 ? ' primary' : '')} onClick={() => send(k)}>{done && k === 'in_progress' ? tr('Otwórz ponownie i zajmij się', 'Reopen and handle') : label}</button>)}
+        {a.status === 'in_progress' && <button className="btn" disabled={!note.trim()} onClick={() => send('in_progress')}>{tr('Tylko dodaj notatkę', 'Just add the note')}</button>}</div>
+      <dl className="facts small muted" style={{ marginTop: 4 }}>{shown.map(([k, label, help]) => <div key={k} style={{ display: 'contents' }}><dt><b>{done && k === 'in_progress' ? tr('Otwórz ponownie', 'Reopen') : label}</b></dt><dd>{done && k === 'in_progress' ? tr('alert wraca do obsługi ze statusem „W toku”.', 'the alert goes back to handling as “In progress”.') : help}</dd></div>)}</dl>
+    </section> : <p className="muted">{tr('Alerty w tej domenie obsługuje rola Operator.', 'Alerts in this domain are handled by the Operator role.')}</p>}
+    {r.data!.notes.length > 0 && <section><h3>{tr('Historia', 'History')}</h3><div className="tl">{r.data!.notes.map(x => <div key={x.id}><span className="muted small"><Time t={x.createdAt} /></span><div><b>{x.author}</b> <span className="muted">{alertStatuses[x.status]}</span>{x.note && <div className="wrap">{x.note}</div>}</div></div>)}</div></section>}
+  </div>}</State></Drawer>;
+}

@@ -1,0 +1,341 @@
+# Wdrożenie
+
+Dokument opisuje [elementy systemu](#1-elementy-systemu), [wymagania](#2-wymagania), [ruch sieciowy](#3-ruch-sieciowy), [konta i ich uprawnienia, z poleceniami do ich nadania](#4-konta-i-uprawnienia), [kroki instalacji](#5-kroki-instalacji), [sprawdzenie](#6-sprawdzenie), [aktualizację](#7-aktualizacja) i [diagnostykę](#8-gdy-coś-nie-działa).
+
+Skrypty są w `deploy/`. Każdy można uruchomić ponownie: uzupełnia to, czego brakuje, i niczego nie psuje. Tam, gdzie skrypt nadaje uprawnienia, obok jest polecenie PowerShell robiące to samo ręcznie, żeby było wiadomo, co dokładnie się dzieje.
+
+## 1. Elementy systemu
+
+W poleceniach nazwy w nawiasach ostrych zastąp własnymi:
+
+| Symbol | Element | Co robi |
+|---|---|---|
+| `<WEC>` | serwer Windows Event Collector | zbiera eventy z kontrolerów i serwerów (WEF); działa na nim **agent** |
+| `<SERWER>` | serwer aplikacji | usługi **odbioru**, **panelu** i **utrzymania** oraz baza PostgreSQL |
+| `<CA>` | Enterprise CA | wystawia certyfikaty serwerom (i kontu synchronizacji, jeśli loguje się certyfikatem) |
+| `<DOMENA_UŻ>` | domena użytkowników panelu | z niej logują się użytkownicy, w niej są grupy dostępu; do niej należy `<SERWER>` |
+| `<DOMENA_WEC>` | domena serwera WEC | może być tą samą domeną co `<DOMENA_UŻ>` albo inną |
+| `<DOMENA>` | każda monitorowana domena | domeny mogą należeć do różnych lasów; relacje zaufania nie są potrzebne |
+
+Plik `appsettings.json` w paczkach ma tylko wartości przykładowe. Ustawienia instalacji podaje się w osobnym pliku (`-Settings`, krok 5.4); przy aktualizacji zostaje on na miejscu.
+
+## 2. Wymagania
+
+| Co | Wymaganie |
+|---|---|
+| `<WEC>` | Windows Server 2022 lub 2025, działająca subskrypcja WEF do dziennika Forwarded Events, dysk na kolejkę agenta (domyślnie `D:`) |
+| `<SERWER>` | Windows Server 2022 lub nowszy w `<DOMENA_UŻ>`, dysk na program, bazę i archiwum (domyślnie `D:`, ścieżki zmienia się parametrami skryptów) |
+| Baza | PostgreSQL 17 lub nowszy (testowany na 18) z [paczki binarnej dla Windows](https://www.enterprisedb.com/download-postgresql-binaries), na `<SERWER>`. Alternatywa: SQL Server 2019 lub nowszy (`deploy/sqlserver-bazy.sql`) |
+| `<CA>` | Enterprise CA z listą CRL dostępną po HTTP z `<WEC>`, `<SERWER>` i stacji użytkowników |
+| Audyt na kontrolerach | logowania, zarządzanie kontami i grupami, zmiany w usłudze katalogowej (eventy 5136-5141) oraz SACL na katalogu. Bez SACL nie ma zmian atrybutów, GPO ani uprawnień |
+| DNS | `<WEC>` rozwiązuje nazwy kontrolerów monitorowanych domen (jeśli działa synchronizacja katalogu) i nazwę `<SERWER>`; stacje rozwiązują nazwę `<SERWER>` |
+| Przeglądarki | Edge lub Chrome; dla logowania bez hasła (SSO) adres panelu w `AuthServerAllowlist` (krok 5.8) |
+| Ludzie | co najmniej **dwie** osoby w grupie administratorów panelu, bo zmianę retencji zatwierdza druga osoba |
+
+Serwery nie potrzebują instalowania .NET, paczki zawierają własny. Do budowania paczek potrzebne są .NET SDK 10 i Node.js.
+
+## 3. Ruch sieciowy
+
+```mermaid
+flowchart LR
+    SRC["Kontrolery domen<br/>i serwery źródłowe"]
+    WEC["WEC<br/>agent"]
+    APP["SERWER<br/>odbiór, panel, utrzymanie, baza"]
+    DCM["Kontroler każdej<br/>monitorowanej domeny"]
+    DCU["Kontrolery domeny<br/>użytkowników"]
+    USR["Stacje użytkowników"]
+    CA["CA<br/>lista CRL"]
+
+    SRC -- "5986 WEF" --> WEC
+    WEC -- "8443 HTTPS" --> APP
+    WEC -. "636 lub 389, opcjonalnie" .-> DCM
+    USR -- "443 HTTPS" --> APP
+    APP -- "389 LDAP, 88 Kerberos" --> DCU
+    SRC -- "80 CRL" --> CA
+    WEC -- "80 CRL" --> CA
+    APP -- "80 CRL" --> CA
+    USR -- "80 CRL" --> CA
+```
+
+### Ruch aplikacji
+Te połączenia trzeba dopuścić na zaporach między sieciami. Instalator sam otwiera w zaporze Windows na `<SERWER>` port 443 dla wszystkich i 8443 tylko dla adresu `<WEC>`.
+
+| Skąd | Dokąd | Port | Protokół | Po co | Wymagane? |
+|---|---|---|---|---|---|
+| kontrolery i serwery źródłowe | `<WEC>` | TCP 5986 | WinRM HTTPS (WEF) | przesyłanie eventów | tak |
+| `<WEC>` (agent) | `<SERWER>` | TCP 8443 | HTTPS z certyfikatami obu stron | paczki eventów, stan agenta, konfiguracja synchronizacji | tak |
+| stacje użytkowników | `<SERWER>` | TCP 443 | HTTPS | panel WWW | tak |
+| `<SERWER>` (panel, utrzymanie) | kontrolery `<DOMENA_UŻ>` | TCP 389, TCP/UDP 88 | LDAP podpisany i szyfrowany przez Kerberos; Kerberos | członkostwo w grupach przy logowaniu i co 2 minuty, sprawdzanie hasła z formularza, sprawdzanie administratorów przed usunięciem danych | tak |
+| `<WEC>` (agent) | wskazany kontroler każdej `<DOMENA>` | TCP 636 (LDAPS) albo TCP 389 (StartTLS lub LDAP z podpisem) | LDAP | synchronizacja katalogu, domyślnie co godzinę | **nie**, [zob. niżej](#synchronizacja-katalogu-jest-opcjonalna) |
+| `<WEC>` (agent) | kontrolery `<DOMENA>` | TCP/UDP 88 | Kerberos | tylko przy logowaniu synchronizacji hasłem albo kontem usługi agenta | jw. |
+| `<WEC>`, `<SERWER>`, kontrolery, stacje | `<CA>` | TCP 80 | HTTP | lista CRL (adres CDP z certyfikatu) przy sprawdzaniu certyfikatów | tak |
+
+### LDAPS, StartTLS czy LDAP z podpisem
+Sposób połączenia z kontrolerem wybiera się w panelu, osobno dla każdej domeny (**Administracja > Katalog AD**):
+
+| Połączenie | Port | Szyfrowanie | Wymaga od kontrolera | Logowanie |
+|---|---|---|---|---|
+| **LDAPS** (domyślne) | 636 | TLS od pierwszego pakietu | certyfikatu Server Authentication z nazwą kontrolera, zaufanego przez `<WEC>` | certyfikat, hasło lub konto usługi |
+| **StartTLS** | 389 | TLS włączany na początku sesji; ta sama ochrona co LDAPS | jw. | certyfikat, hasło lub konto usługi |
+| **LDAP + podpis** | 389 | podpis i szyfrowanie Kerberos/NTLM (SASL) | nic, poza zwykłym LDAP | hasło lub konto usługi; certyfikatem się nie da |
+
+LDAPS i StartTLS dają tę samą ochronę. Zwykle wybiera się LDAPS, bo jest łatwiejszy do opisania w regułach zapory i nie wymaga otwierania 389. StartTLS przydaje się tam, gdzie 636 jest zamknięty, a LDAP z podpisem tam, gdzie kontroler nie ma certyfikatu.
+
+Połączenie panelu z kontrolerami domeny użytkowników zawsze idzie przez 389 z podpisem i szyfrowaniem Kerberos, na koncie gMSA. Nie wymaga certyfikatu kontrolera ani dodatkowej konfiguracji.
+
+Czy kontroler przyjmuje LDAPS:
+```powershell
+Test-NetConnection <kontroler> -Port 636
+# certyfikat, który kontroler przedstawia (powinien mieć jego nazwę DNS i zaufanego wystawcę):
+$t = New-Object Net.Sockets.TcpClient('<kontroler>', 636); $s = New-Object Net.Security.SslStream($t.GetStream(), $false, { $true })
+$s.AuthenticateAsClient('<kontroler>'); $s.RemoteCertificate | Format-List Subject, Issuer, NotAfter; $t.Close()
+```
+Kontroler dostaje taki certyfikat automatycznie z szablonu **Kerberos Authentication** (lub **Domain Controller Authentication**), gdy w lesie jest Enterprise CA. Bez CA w danym lesie certyfikat trzeba wystawić ręcznie albo wybrać **LDAP + podpis**.
+
+### Synchronizacja katalogu jest opcjonalna
+Synchronizację wyłącza się w panelu jednym polem albo pomija w ogóle (wtedy agent nie łączy się z żadnym kontrolerem). Eventy są dalej zbierane, przeszukiwane i dają alerty. Bez niej nie działa:
+- strona **Konta i grupy** i raporty kont (nieaktywne, hasło bez wygasania, podatne na Kerberoasting i inne),
+- wyszukiwanie grup przy nadawaniu ról w panelu (grupy zsynchronizowane wcześniej zostają),
+- nazwy GPO zamiast GUID-ów i nazwy kont, które w evencie występują tylko jako SID,
+- lista kontrolerów domeny, z której korzystają reguły „Nowa usługa na kontrolerze domeny”, „Zadanie harmonogramu na kontrolerze domeny” i „Serwer przestał przesyłać eventy” (bez niej te reguły milczą).
+
+Dane zsynchronizowane wcześniej zostają w bazie.
+
+### Ruch zwykłego członka domeny
+`<WEC>` i `<SERWER>` potrzebują tego, czego każdy serwer w domenie: DNS (53), Kerberos (88), LDAP (389), SMB (445, zasady grupy) i RPC (135 i porty dynamiczne) do kontrolerów **własnej** domeny. Tą drogą pobierają też hasła kont gMSA.
+
+### Czego nie ma
+- **Baza nie jest dostępna z sieci.** PostgreSQL przyjmuje tylko połączenia z tego samego serwera (`samehost` w `pg_hba.conf`), a port 5432 nie ma reguły w zaporze. Przy SQL Serverze na innym serwerze dochodzi TCP 1433 z `<SERWER>` do SQL Servera.
+- **Agent nie łączy się z bazą**, tylko z usługą odbioru.
+- **Nie są potrzebne relacje zaufania** między domenami ani ruch Kerberos między lasami.
+- **Nie ma połączeń do internetu.**
+
+### Ruch tylko przy instalacji
+| Skąd | Dokąd | Po co |
+|---|---|---|
+| maszyna administratora | `<CA>`, RPC 135 i porty dynamiczne | `certreq -submit`, wystawienie certyfikatów |
+
+## 4. Konta i uprawnienia
+
+Zasady: każda usługa ma własne konto, żadne nie jest administratorem serwera ani domeny, a w plikach konfiguracji nie ma haseł. Konta usług to gMSA: hasło zmienia AD, a pobrać je może tylko wskazany komputer.
+
+### 4.1 Konto agenta: `<DOMENA_WEC>\gmsa-admagent$`
+Usługa `ADMonitoringAgent` na `<WEC>`.
+
+| Uprawnienie | Po co | Jak nadać (robi to `install-agent.ps1`) |
+|---|---|---|
+| pobranie hasła gMSA przez komputer `<WEC>` | uruchomienie usługi | `New-ADServiceAccount gmsa-admagent -DNSHostName gmsa-admagent.<DOMENA_WEC> -PrincipalsAllowedToRetrieveManagedPassword (Get-ADComputer <WEC>) -KerberosEncryptionType AES128,AES256` |
+| logowanie jako usługa | uruchomienie usługi | GPO lub lokalnie: **Log on as a service**; skrypt nadaje je przez LSA |
+| członek lokalnej grupy **Event Log Readers** | odczyt dziennika Forwarded Events | `Add-LocalGroupMember -SID S-1-5-32-573 -Member '<DOMENA_WEC>\gmsa-admagent$'` |
+| odczyt archiwów dziennika | odczyt eventów sprzed rotacji | `icacls D:\WEC /grant '<DOMENA_WEC>\gmsa-admagent$:(OI)(CI)RX'` |
+| zapis tylko do katalogu kolejki | kolejka na czas niedostępności serwera | `icacls D:\ADMonitoring\agent-data /inheritance:r /grant 'Administrators:(OI)(CI)F' 'SYSTEM:(OI)(CI)F' '<DOMENA_WEC>\gmsa-admagent$:(OI)(CI)M'` |
+| odczyt klucza prywatnego certyfikatu `<WEC>` | logowanie do usługi odbioru (TLS) i odszyfrowanie hasła synchronizacji | `icacls <plik klucza> /grant '<DOMENA_WEC>\gmsa-admagent$:R'` (plik w `C:\ProgramData\Microsoft\Crypto\Keys`; skrypt znajduje go sam) |
+| odczyt klucza certyfikatu `CN=ADMonitoring-Sync` | tylko przy synchronizacji certyfikatem | jw. |
+
+W bazie i w AD: brak uprawnień.
+
+### 4.2 Konta serwera aplikacji
+Wszystkie w `<DOMENA_UŻ>`, hasło pobiera tylko komputer `<SERWER>`.
+
+| Konto | Usługa | Uprawnienia w Windows | Uprawnienia w bazie | Uprawnienia w AD |
+|---|---|---|---|---|
+| `gmsa-admoning$` | `ADMonitoringIngest` (odbiór) | logowanie jako usługa; odczyt programu; odczyt klucza certyfikatu `<SERWER>` | rola `admon_ingest`: **tylko dopisuje** eventy; zapisuje stan agenta i kopię katalogu; z ustawień panelu widzi tylko konfigurację synchronizacji. Nie czyta eventów, nie zmienia ich i nie usuwa | brak |
+| `gmsa-admon$` | `ADMonitoringPanel` (panel) | logowanie jako usługa; odczyt programu; zapis do `D:\ADMonitoring\panel-data` (klucze sesji); odczyt klucza certyfikatu | rola `admon_panel`: **tylko czyta** eventy i archiwum; zapisuje tabele panelu (role, alerty, notatki, ustawienia, zapisane wyszukiwania, dziennik panelu); wnioski o retencję tylko przez funkcje bazy | odczyt jak zwykły użytkownik; SPN `HTTP/<SERWER>` dla SSO |
+| `gmsa-admonmnt$` | `ADMonitoringMaintenance` (utrzymanie) | logowanie jako usługa; odczyt programu | rola `admon_owner`: właściciel baz; jako jedyne zmienia schemat, przenosi miesiące do archiwum i usuwa całe miesiące. Pojedynczego eventu nie zmieni ani nie usunie (blokuje to wyzwalacz) | odczyt jak zwykły użytkownik |
+| `gmsa-admondb$` | `ADMonitoringDB` (PostgreSQL) | logowanie jako usługa; zapis tylko do katalogu danych bazy | uruchamia serwer bazy | SPN `POSTGRES/<SERWER>` dla logowania usług do bazy |
+
+Ręcznie, na kontrolerze `<DOMENA_UŻ>` (to samo robi `ad-gmsa.ps1`):
+```powershell
+$pc = Get-ADComputer <SERWER-krótka-nazwa>
+foreach ($n in 'gmsa-admon', 'gmsa-admoning', 'gmsa-admonmnt', 'gmsa-admondb') {
+    New-ADServiceAccount $n -DNSHostName "$n.<DOMENA_UŻ>" -PrincipalsAllowedToRetrieveManagedPassword $pc -KerberosEncryptionType AES128, AES256
+}
+setspn -S HTTP/<SERWER> <NB>\gmsa-admon$
+setspn -S HTTP/<SERWER-krótka-nazwa> <NB>\gmsa-admon$
+setspn -S POSTGRES/<SERWER> <NB>\gmsa-admondb$
+# na <SERWER>: czy komputer może użyć kont
+Test-ADServiceAccount gmsa-admon
+```
+(`<NB>` to nazwa NetBIOS `<DOMENA_UŻ>`.) Jeśli domena nie ma klucza KDS: `Add-KdsRootKey -EffectiveImmediately`, a konta zakłada się po 10 godzinach, gdy klucz się zreplikuje.
+
+Role bazy zakłada `install-postgres.ps1`. Do bazy logują się tylko te trzy konta, tylko przez Kerberos (SSPI) i tylko z `<SERWER>`. Superużytkownik `postgres` nie ma wpisu w `pg_hba.conf`, więc nikt się na niego nie zaloguje. Przy SQL Serverze role i prawa są takie same (`sqlserver-bazy.sql`). Prawa wymusza baza, nie aplikacja; sprawdzają to testy na obu silnikach.
+
+### 4.3 Konto synchronizacji katalogu (opcjonalne)
+Potrzebne tylko wtedy, gdy synchronizacja jest włączona. Sposób logowania wybiera się w panelu, osobno dla każdej domeny:
+
+| Sposób | Konto | Kiedy | Co trzeba przygotować |
+|---|---|---|---|
+| **Certyfikat** | zwykłe konto w `<DOMENA>`, np. `svc-admonitor` | domeny bez zaufania; bez żadnego hasła | konto, certyfikat `CN=ADMonitoring-Sync` na `<WEC>`, przypisanie certyfikatu do konta, `<CA>` w NTAuth lasu tej domeny |
+| **Login i hasło** | zwykłe konto w `<DOMENA>` | domeny bez zaufania, gdy certyfikat nie wchodzi w grę | konto z hasłem; hasło wpisuje się w panelu |
+| **Konto usługi agenta** | `<DOMENA_WEC>\gmsa-admagent$` | domeny, które ufają `<DOMENA_WEC>` (ten sam las albo relacja zaufania) | nic; przy zaufaniu z uwierzytelnianiem selektywnym: prawo **Allowed to authenticate** na kontrolerze |
+
+**Jakie prawa:** żadnych poza członkostwem w Domain Users. Konto tylko czyta katalog, a domyślnie każdy uwierzytelniony użytkownik może czytać potrzebne atrybuty. Nie dodawaj go do żadnej grupy.
+
+Konto logujące się **certyfikatem** (to samo robi `ad-konto-odczytu.ps1`):
+```powershell
+# na kontrolerze <DOMENA>; numer seryjny certyfikatu ADMonitoring-Sync zapisany od końca, po dwa znaki
+New-ADUser svc-admonitor -Enabled $true -AccountPassword (Read-Host -AsSecureString 'dowolne hasło, zaraz zostanie zastąpione') -KerberosEncryptionType AES128, AES256
+Set-ADUser svc-admonitor -SmartcardLogonRequired $true -AccountNotDelegated $true -CannotChangePassword $true `
+    -Replace @{ altSecurityIdentities = 'X509:<I><DN wystawcy><SR><numer seryjny od końca>' }
+# raz na las, na kontrolerze domeny głównej, jako Enterprise Admin: CA trafia do NTAuth
+certutil -dspublish -f <CA>.crt NTAuthCA
+```
+`SmartcardLogonRequired` zastępuje hasło losowym, którego nikt nie zna, więc konto loguje się wyłącznie certyfikatem. Ryzyko związane z NTAuth opisuje [bezpieczeństwo](bezpieczenstwo.md#ca-ma-władzę-nad-wszystkimi-lasami).
+
+Konto logujące się **hasłem**:
+```powershell
+New-ADUser svc-admonitor -Enabled $true -AccountPassword (Read-Host -AsSecureString 'hasło') -KerberosEncryptionType AES128, AES256
+Set-ADUser svc-admonitor -AccountNotDelegated $true -LogonWorkstations '<WEC-krótka-nazwa>'   # loguje się tylko z serwera WEC
+```
+Hasło wpisane w panelu jest szyfrowane kluczem publicznym certyfikatu `<WEC>`. W bazie leży tylko szyfrogram, do przeglądarki hasło nie wraca, a odszyfrować je może tylko agent. Po wymianie certyfikatu `<WEC>` panel pokaże, że hasło trzeba wpisać ponownie. Hasło zmieniaj w AD i w panelu jednocześnie i pamiętaj o jego wygasaniu.
+
+Konto usługi agenta nie wymaga przygotowania. Działa tylko tam, gdzie kontroler przyjmie bilet Kerberos z `<DOMENA_WEC>`.
+
+### 4.4 Certyfikaty
+| Certyfikat | Gdzie | Szablon | Kto czyta klucz |
+|---|---|---|---|
+| `<SERWER>` | `<SERWER>` | `ADMonitoringKomputer` | odbiór i panel |
+| `<WEC>` | `<WEC>` | `ADMonitoringKomputer` | agent |
+| `CN=ADMonitoring-Sync` | `<WEC>` | `ADMonitoringSync` | agent; tylko przy synchronizacji certyfikatem |
+
+Klucze powstają na danej maszynie, nie da się ich wyeksportować i nigdy jej nie opuszczają. Szablony zakłada `ca-szablony.ps1`, a wystawiać z nich mogą tylko Domain Admins i Enterprise Admins lasu z CA. Certyfikaty WEF (źródła i WEC) są częścią konfiguracji WEF, nie ADMonitoring.
+
+### 4.5 Grupy dostępu do panelu
+Dwie grupy globalne w `<DOMENA_UŻ>` (to samo robi `ad-grupy.ps1`):
+```powershell
+New-ADGroup ADMonitoring        -GroupScope Global -GroupCategory Security -Description 'ADMonitoring: wejście do panelu'
+New-ADGroup ADMonitoring-Admins -GroupScope Global -GroupCategory Security -Description 'ADMonitoring: pełna administracja panelem'
+Add-ADGroupMember ADMonitoring-Admins -Members <osoba1>, <osoba2>
+```
+
+| Grupa | Co daje |
+|---|---|
+| `ADMonitoring` | wejście do panelu. Po instalacji ma rolę Odczyt we wszystkich domenach; przydział można zmienić lub odebrać |
+| `ADMonitoring-Admins` | wejście i zawsze pełne prawa we wszystkich domenach. Tylko jej członkowie składają i zatwierdzają wnioski o retencję i zmieniają synchronizację katalogu. Odebrać te prawa można tylko w AD |
+
+Dalsze prawa nadaje się w panelu (**Administracja > Dostęp**) dowolnej grupie z `<DOMENA_UŻ>`, osobno dla każdej domeny:
+
+| Rola | Może |
+|---|---|
+| Odczyt | przeglądać i wyszukiwać |
+| Audytor | dodatkowo oryginalny XML eventu i eksport CSV |
+| Operator | dodatkowo obsługa alertów |
+| Administrator | wszystko we wszystkich domenach, poza wnioskami o retencję i zmianą synchronizacji katalogu |
+
+### 4.6 Uprawnienia potrzebne do instalacji
+| Kto | Gdzie | Do czego |
+|---|---|---|
+| Domain Admin `<DOMENA_UŻ>` | jej kontroler | konta gMSA serwera aplikacji, SPN, grupy dostępu |
+| Domain Admin `<DOMENA_WEC>` | jej kontroler | konto gMSA agenta |
+| Domain Admin każdej `<DOMENA>` | jej kontroler | konto synchronizacji (tylko przy logowaniu certyfikatem lub hasłem) |
+| Enterprise Admin lasu z CA | kontroler lub CA | jednorazowo szablony certyfikatów |
+| Domain Admin lasu z CA | maszyna z dostępem do CA | wystawienie certyfikatów z wniosków |
+| Enterprise Admin każdego innego lasu | kontroler domeny głównej lasu | CA w NTAuth (tylko przy synchronizacji certyfikatem) |
+| lokalny administrator | `<SERWER>`, `<WEC>` | instalacja bazy, usług i agenta |
+
+Po instalacji żadne z tych uprawnień nie jest potrzebne do działania.
+
+## 5. Kroki instalacji
+
+### 5.1 Konta usług i grupy
+Na kontrolerze `<DOMENA_UŻ>`:
+```powershell
+.\ad-gmsa.ps1 -Name gmsa-admon    -Computer <SERWER-krótka-nazwa> -Spn HTTP/<SERWER>,HTTP/<SERWER-krótka-nazwa>
+.\ad-gmsa.ps1 -Name gmsa-admoning -Computer <SERWER-krótka-nazwa>
+.\ad-gmsa.ps1 -Name gmsa-admonmnt -Computer <SERWER-krótka-nazwa>
+.\ad-gmsa.ps1 -Name gmsa-admondb  -Computer <SERWER-krótka-nazwa> -Spn POSTGRES/<SERWER>
+.\ad-grupy.ps1
+```
+Na kontrolerze `<DOMENA_WEC>`:
+```powershell
+.\ad-gmsa.ps1 -Name gmsa-admagent -Computer <WEC-krótka-nazwa>
+```
+Jeśli domena nie miała klucza KDS, skrypt go utworzy i poprosi o powrót po 10 godzinach.
+
+### 5.2 Certyfikaty
+W lesie z CA, jako Enterprise Admin, jednorazowo:
+```powershell
+.\ca-szablony.ps1 -CaConfig '<serwer CA>\<nazwa CA>'
+```
+Certyfikaty z [tabeli](#44-certyfikaty) wystawia się według nagłówka `cert-wniosek.ps1`: wniosek powstaje na maszynie docelowej, administrator lasu z CA go wystawia, a maszyna przyjmuje certyfikat. Przy synchronizacji certyfikatem, w każdym innym lesie, jako Enterprise Admin:
+```powershell
+.\ad-zaufanie-ca.ps1 -CaCert <CA>.crt
+```
+
+### 5.3 Konto synchronizacji (opcjonalnie)
+Według [4.3](#43-konto-synchronizacji-katalogu-opcjonalne), w każdej domenie, która ma logować się certyfikatem lub hasłem. Dla certyfikatu:
+```powershell
+.\ad-konto-odczytu.ps1 -Issuer '<DN wystawcy certyfikatu>' -Serial <numer seryjny ADMonitoring-Sync>
+```
+
+### 5.4 Ustawienia i paczki
+`deploy/publish.sh` tworzy `publish/server.zip` i `publish/agent.zip`. Ustawienia instalacji zapisz w dwóch plikach i przekaż instalatorom przez `-Settings`. Instalatory skopiują je jako `appsettings.Production.json`, a kolejne aktualizacje ich nie ruszą.
+
+`server.json`:
+```json
+{
+  "Storage": {
+    "ConnectionString": "Host=<SERWER>;Database=admonitoring;Kerberos Service Name=POSTGRES",
+    "ArchiveConnectionString": "Host=<SERWER>;Database=admonitoring_archive;Kerberos Service Name=POSTGRES"
+  },
+  "Access": { "Domain": "<DOMENA_UŻ>", "NetBios": "<NB>" },
+  "Ingest": { "CaThumbprint": "<odcisk certyfikatu CA>", "AllowedAgents": [ "<WEC>" ] },
+  "Maintenance": { "InitialArchiveAfterMonths": 12, "InitialDeleteAfterMonths": 24 }
+}
+```
+`agent.json`:
+```json
+{ "Agent": { "ServerUrl": "https://<SERWER>:8443/", "Filter": { "Domains": [ "<DOMENA>", "<DOMENA>" ] } } }
+```
+`Filter.Domains` ogranicza zbierane eventy do wymienionych domen; pusta lista oznacza wszystkie. Synchronizacji katalogu nie ustawia się tutaj, tylko w panelu (krok 5.9).
+
+### 5.5 Baza
+**PostgreSQL** na `<SERWER>`:
+```powershell
+.\install-postgres.ps1 -Zip pg.zip -DbAccount '<NB>\gmsa-admondb$' -IngestAccount '<NB>\gmsa-admoning$' -PanelAccount '<NB>\gmsa-admon$' -OwnerAccount '<NB>\gmsa-admonmnt$'
+```
+Baza nie ma żadnego hasła. Wchodzą do niej tylko trzy konta usług, przez Kerberos i tylko z tego serwera.
+
+**SQL Server**: `sqlserver-bazy.sql` (parametry są w nagłówku). Zapytania i prawa sprawdzają testy na SQL Serverze 2022, ale pełnej instalacji na Windows z tym silnikiem jeszcze nie wykonano.
+
+### 5.6 Serwer aplikacji
+Na `<SERWER>`:
+```powershell
+.\install-server.ps1 -Zip server.zip -Settings server.json -IngestAccount '<NB>\gmsa-admoning$' -PanelAccount '<NB>\gmsa-admon$' -MaintenanceAccount '<NB>\gmsa-admonmnt$' -AgentIp <adres WEC>
+```
+Skrypt instaluje trzy usługi, nadaje uprawnienia z [4.2](#42-konta-serwera-aplikacji) i otwiera w zaporze 443 dla wszystkich oraz 8443 tylko dla `-AgentIp`.
+
+> **Dwóch administratorów:** domyślnie zmiana retencji i usuwanie danych wymagają dwóch osób. `-NoFourEyes` wyłącza to **tylko przy pierwszej instalacji**. Później nie da się tego zmienić w żadną stronę.
+
+### 5.7 Agent
+Na `<WEC>`:
+```powershell
+.\install-agent.ps1 -Zip agent.zip -Settings agent.json -Account '<NB_WEC>\gmsa-admagent$'
+```
+(`<NB_WEC>` to nazwa NetBIOS `<DOMENA_WEC>`.) Agent zaczyna od najstarszych dostępnych eventów, razem z archiwami dziennika.
+
+### 5.8 Przeglądarki (SSO)
+GPO dla użytkowników panelu: w Edge i Chrome `AuthServerAllowlist` = `<SERWER>`. Stacja musi ufać CA. Bez tego ustawienia zostaje formularz logowania.
+
+### 5.9 Synchronizacja katalogu w panelu (opcjonalnie)
+**Administracja > Katalog AD**, jako członek `ADMonitoring-Admins`. Dla każdej domeny podaj kontroler, sposób połączenia i sposób logowania, a potem zapisz. Agent pobiera ustawienia przy każdym przebiegu. Gdy synchronizacja jest wyłączona, co 5 minut sprawdza, czy ktoś ją włączył. Kolumna „Ostatnio” pokazuje ostatnią synchronizację każdej domeny.
+
+## 6. Sprawdzenie
+1. Panel otwiera się pod `https://<SERWER>`, a „Zaloguj kontem Windows” wpuszcza członka grupy.
+2. **Zbieranie danych**: agent „działa”, kolejka 0, brakujących 0.
+3. Załóż testowe konto w AD; po chwili powinno być w **Zdarzeniach**.
+4. Przy synchronizacji: w **Administracja > Katalog AD** każda domena ma świeżą datę i liczbę obiektów.
+
+## 7. Aktualizacja
+`publish.sh`, potem ponownie `install-server.ps1` i `install-agent.ps1` z tymi samymi parametrami (`-Settings` można pominąć, plik zostaje). Schemat bazy aktualizuje usługa utrzymania; w tym czasie agent trzyma eventy u siebie i nic nie ginie.
+
+## 8. Gdy coś nie działa
+Usługi piszą do dziennika Application, źródła `ADMonitoringAgent`, `ADMonitoringIngest`, `ADMonitoringPanel`, `ADMonitoringMaintenance`.
+
+| Objaw | Przyczyna |
+|---|---|
+| Usługi działają, API odpowiada 503 | baza nie działa albo `ADMonitoringMaintenance` nie założył jeszcze schematu |
+| Kolejka agenta rośnie | port 8443 (reguła wpuszcza tylko adres z `-AgentIp`), certyfikat agenta, `AllowedAgents` albo brak dostępu do CRL z `<SERWER>` |
+| Synchronizacja domeny stoi | dziennik agenta podaje domenę, połączenie i sposób logowania. LDAPS/StartTLS: kontroler nie ma certyfikatu albo `<WEC>` mu nie ufa. Certyfikat: CA nie jest w NTAuth tego lasu albo numer seryjny w koncie się nie zgadza. Hasło: zmienione w AD albo wymieniono certyfikat `<WEC>` (wpisz hasło ponownie). Konto usługi: brak zaufania do `<DOMENA_WEC>` |
+| SSO odpowiada „wymaga Kerberosa” | wejście po adresie IP albo skróconej nazwie, brak SPN, brak `AuthServerAllowlist` |
+| Logowanie działa, ale „brak dostępu” | konto nie jest w `ADMonitoring` ani `ADMonitoring-Admins` |

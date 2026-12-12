@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="..\ADMonitoring.Core\ADMonitoring.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Dapper" Version="2.1.66" />
+    <PackageReference Include="Microsoft.Data.SqlClient" Version="7.1.2" />
+    <PackageReference Include="Npgsql" Version="10.0.4" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Postgres\Schema\*.sql" LogicalName="postgres/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="SqlServer\Schema\*.sql" LogicalName="sqlserver/%(Filename)%(Extension)" />
+  </ItemGroup>
+
+</Project>

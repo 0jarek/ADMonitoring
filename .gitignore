@@ -1,0 +1,13 @@
+bin/
+obj/
+.vs/
+.idea/
+*.user
+publish/
+*.pfx
+*.key
+*.evtx
+appsettings.Local.json
+secrets*.json
+node_modules/
+src/ADMonitoring.Server/wwwroot/
