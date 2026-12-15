@@ -27,7 +27,7 @@ Język można też zmienić na stronie logowania („English” pod formularzem)
 | **Zasady grupy** | GPO: gdzie podlinkowane, kto i kiedy zmienił |
 | **Raporty** | gotowe zestawienia, np. kto ma uprawnienia administracyjne, konta nieaktywne, hasła bez wygasania |
 | **Zbieranie danych** | czy agent, serwery i synchronizacja działają |
-| **Administracja** | role, reguły alertów, synchronizacja katalogu AD, retencja, dziennik panelu |
+| **Administracja** | role, reguły alertów (także własne), synchronizacja katalogu AD, retencja, dziennik panelu |
 
 ## Śledzenie konta po SID
 Nazwę konta można zmienić, SID zostaje. Kliknięcie w nazwę otwiera stronę tożsamości, a na niej: wszystkie nazwy, pod którymi ten SID występował, co to konto robiło, co z nim robiono, skąd się loguje, grupy (także pośrednie) i historia atrybutów. Działa też dla kont już usuniętych, jeśli istniały po uruchomieniu systemu.
@@ -59,6 +59,53 @@ Anonimizacja rozpoznaje dane po polach eventu i po znanych domenach. Wolny tekst
 
 ## Wybrane reguły
 - **Odnowiony wiek hasła bez zmiany hasła** (wysoka): ktoś zaznaczył i zaraz odznaczył „Użytkownik musi zmienić hasło przy następnym logowaniu” albo ustawił `pwdLastSet = -1`. Data ostatniej zmiany hasła przesuwa się na teraz, choć hasło jest stare, więc konto omija politykę wygasania haseł. Ślad to event 4738 z nową datą `PasswordLastSet`, przy którym dla tego konta nie ma 4723, 4724 ani 4720. Poziom jest wysoki, bo żaden zwykły proces tego nie wymaga, a stare, być może wykradzione hasło działa dalej.
+
+## Reguły własne i podgląd reguł wbudowanych
+**Administracja > Reguły alertów** ma dwie części.
+
+**Reguły wbudowane** działają od instalacji. Można je wyłączyć i zmienić im próg oraz okno. **Szczegóły** pokazują, z czego reguła się składa: jakie zdarzenia, jakie warunki i kiedy powstaje alert. Reguły wbudowanej nie zmienia się wprost, żeby zawsze było wiadomo, jak działa. Zamiast tego **Utwórz kopię** tworzy regułę własną z tymi samymi warunkami, a w kopii zmienisz już wszystko. Kopia działa obok oryginału, więc jeśli ma go zastąpić, wyłącz oryginał. Kilku reguł nie da się skopiować, bo nie są prostym filtrem eventów: porównują listy uprawnień (niebezpieczne uprawnienia), łączą dwa zdarzenia w kolejności (logowanie po serii błędów, konto utworzone i szybko usunięte), sprawdzają brak innych zdarzeń (odnowiony wiek hasła) albo patrzą na stan agenta i źródeł. Ich szczegóły opisują, jak działają.
+
+**Prosta reguła** to najszybsza droga do alertu „coś się zmieniło”. Wybierasz, co obserwować, wyszukujesz obiekt w katalogu i zapisujesz:
+
+| Co obserwować | Alert przy |
+|---|---|
+| Grupa | każdej zmianie wskazanej grupy: dodanie i usunięcie członka, zmiana atrybutów, nazwy, typu, przeniesienie, usunięcie. Opcja **także grupy, które do niej należą** obejmuje grupy zagnieżdżone |
+| Obiekty w OU | zmianie dowolnego obiektu w OU i jego pod-OU; do wyboru konta, grupy, komputery i inne obiekty AD |
+| Konto użytkownika | zmianie konta: hasło, włączenie, wyłączenie, blokada, atrybuty, przeniesienie, usunięcie |
+| Komputer | zmianie konta komputera |
+
+Domyślnie zmiany tego samego obiektu z 10 minut łączą się w jeden alert. Prosta reguła zapisuje się jako zwykła reguła własna, więc możesz ją potem edytować. **Otwórz w pełnym edytorze** pozwala od razu dodać warunki, np. pominąć zmiany robione przez konto usługi. Wyszukiwanie obiektów wymaga synchronizacji katalogu AD.
+
+**Reguły własne** tworzy się też przyciskiem **Nowa reguła** albo jako kopię. Reguła to zestaw warunków; wszystkie muszą być spełnione:
+
+| Warunek | Przykład |
+|---|---|
+| Kategoria, akcja, ID eventu, wynik | Grupy; Dodanie do grupy; 4728; tylko nieudane |
+| Komputer, tylko kontrolery domeny | `*-DC*` |
+| Atrybut AD (zmiany 5136) | `member`, `servicePrincipalName` |
+| **Cel**, **Członek**, **Wykonawca**: jest jednym z / nie jest żadnym z | `adm-*`, `CONTOSO\jan`, `*-512` (SID), DN obiektu; `*` zastępuje dowolny ciąg |
+| ...należy do grupy | także przez grupy zagnieżdżone; pasuje też sama grupa |
+| ...leży w OU | razem z pod-OU |
+| ...bez kont komputerów i systemowych | pomija SYSTEM i konta kończące się na `$` |
+| Pole eventu | `objectClass = group`, pole danych `TicketEncryptionType = 0x17`; operatory: =, ≠, wzorzec, zawiera, wyrażenie regularne |
+| Kiedy alert | przy każdym evencie albo próg: co najmniej N eventów (lub N różnych kont, źródeł...) w ciągu M minut dla jednego wykonawcy, celu, źródła, komputera, obiektu albo domeny |
+
+Cel to obiekt, który się zmienił (konto, grupa, komputer, obiekt AD), członek to konto dodawane do grupy lub z niej usuwane, wykonawca to ten, kto zmianę zrobił.
+
+Przykłady:
+- **Zmiana dowolnej grupy z OU**: kategoria Grupy, Cel leży w OU `OU=Grupy,DC=firma,DC=pl`.
+- **Zmiana grup należących do grupy X**: kategoria Grupy, Cel należy do grupy X. Alert dotyczy też samej grupy X.
+- **Zmiany robione przez helpdesk w grupach administracyjnych**: kategoria Grupy, Wykonawca należy do grupy Helpdesk, Cel leży w OU z grupami administracyjnymi.
+- **Jeden alert na edycję GPO zamiast dziesięciu**: kategoria GPO, próg 1 w ciągu 60 minut dla jednego obiektu.
+
+**Sprawdź na ostatnich 7 dniach** pokazuje przed zapisaniem, ile eventów pasuje i ile alertów by powstało, z przykładami. Tak sprawdzisz, czy reguła nie zaleje Cię alertami. Reguła nie może obejmować wszystkich eventów: trzeba wskazać kategorię, akcję, ID eventu albo atrybut.
+
+Warto wiedzieć:
+- Warunki „należy do grupy” i położenie w OU kont i grup z eventów 47xx biorą dane z katalogu AD, więc potrzebna jest synchronizacja katalogu. Bez niej OU działa tylko dla zmian w AD (5136-5141), bo te eventy podają DN obiektu. Grupa podstawowa (np. Domain Users) nie jest liczona jako członkostwo.
+- Skład grup jest taki, jak w ostatniej synchronizacji (domyślnie co godzinę).
+- Reguła z progiem liczy eventy od uruchomienia usługi panelu. Po restarcie okno zaczyna się od nowa, więc seria rozciągnięta na restart może nie dać alertu.
+- Reguła działa od zapisania; nie przegląda wstecz eventów sprzed zapisu.
+- Zapis, zmiana i usunięcie reguły trafiają do dziennika panelu. Usunięcie reguły nie usuwa alertów, które już utworzyła.
 
 ## Obsługa alertu
 Alert ma jeden z czterech statusów: **Nowy** → **W toku** → **Zamknięty** albo **Fałszywy alarm**. Przyciski pod notatką zmieniają status, a każdy ma pod spodem jedno zdanie o tym, co zrobi:

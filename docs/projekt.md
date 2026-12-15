@@ -37,7 +37,7 @@ Na żywo w środowisku testowym, 2026-12-11 (PostgreSQL 18, serwer WEC i serwer 
 | Zmiana retencji | własnego wniosku nie da się zatwierdzić; po zatwierdzeniu przez drugą osobę wykonana i zapisana w dzienniku |
 | Rola tylko dla jednej domeny | operator z rolą w jednej domenie obsłuży alert i wyeksportuje CSV, w innej domenie dostaje 403 |
 
-Testy automatyczne: 53, w tym ten sam zestaw dla PostgreSQL 18 i SQL Server 2022.
+Testy automatyczne: 82, w tym ten sam zestaw dla PostgreSQL 18 i SQL Server 2022.
 
 Niesprawdzone na żywo: archiwizacja i usuwanie na danych testowych (są za młode; sprawdzają to testy), archiwizacja dziennika WEC dokładnie w chwili odczytu, kasowanie archiwów WEC po 30 dniach, dłuższa awaria serwera WEC.
 
@@ -50,11 +50,12 @@ Niesprawdzone na żywo: archiwizacja i usuwanie na danych testowych (są za mło
 - **Archiwizacja** na czas kopiowania miesiąca wstrzymuje zapis nowych eventów (na SQL Serverze wszystkich, na PostgreSQL tylko z tego miesiąca). Agent trzyma je wtedy u siebie.
 - **Jeden serwer:** brak wysokiej dostępności i automatycznych kopii zapasowych. Kopię bazy trzeba ustawić osobno.
 - **SQL Server:** nie wykonano instalacji na Windows z kontami gMSA.
-- **Konfiguracja agenta i serwera** jest w pliku wewnątrz paczki, więc jej zmiana oznacza ponowną instalację.
+- **Konfiguracja agenta i serwera** jest w pliku `appsettings.Production.json` obok programu (instalatory przyjmują go parametrem `-Settings` i zostawiają przy aktualizacji). Zmiana wymaga restartu usługi.
+- **Reguły własne z progiem** liczą eventy od uruchomienia usługi panelu; seria rozciągnięta na restart może nie dać alertu. Reguły nie łączą różnych zdarzeń w kolejności i nie sprawdzają braku zdarzeń.
 
 ## Dalsze kroki
 1. Powiadomienia o alertach (e-mail, webhook, syslog).
 2. Treść zmian GPO przez porównanie raportów ustawień.
 3. Tabele podsumowań i test na dużym wolumenie.
 4. Cykliczne raporty i kopia zapasowa jako część instalacji.
-5. Konfiguracja poza paczką, podpisane pliki programu.
+5. Podpisane pliki programu.

@@ -14,12 +14,8 @@ public sealed partial class WindowsEventLogSource(IOptions<AgentOptions> options
 {
     private readonly AgentOptions _o = options.Value;
 
-    public IEnumerable<LogEntry> ReadLive(long afterId)
-    {
-        var q = new EventLogQuery(_o.LogName, PathType.LogName);
-        using var r = afterId > 0 ? new EventLogReader(q, Bookmark(afterId)) : new EventLogReader(q);
-        foreach (var e in Read(r)) yield return e;
-    }
+    public IEnumerable<LogEntry> ReadLive(long afterId) =>
+        Read(afterId, last => { var q = new EventLogQuery(_o.LogName, PathType.LogName); return last > 0 ? new EventLogReader(q, Bookmark(last)) : new EventLogReader(q); });
 
     public long? NewestLiveId()
     {
@@ -41,19 +37,37 @@ public sealed partial class WindowsEventLogSource(IOptions<AgentOptions> options
         return (LocalId(first), LocalId(last));
     }
 
-    public IEnumerable<LogEntry> ReadArchive(string archive, long firstId, long afterId)
-    {
-        using var r = new EventLogReader(new EventLogQuery(archive, PathType.FilePath));
-        // zakładka z dziennika nie działa na pliku, więc przewijamy o liczbę eventów
-        if (afterId >= firstId) r.Seek(SeekOrigin.Begin, afterId - firstId + 1);
-        foreach (var e in Read(r)) yield return e;
-    }
+    public IEnumerable<LogEntry> ReadArchive(string archive, long firstId, long afterId) =>
+        Read(afterId, last =>
+        {
+            var r = new EventLogReader(new EventLogQuery(archive, PathType.FilePath));
+            // zakładka z dziennika nie działa na pliku, więc przewijamy o liczbę eventów
+            if (last >= firstId) r.Seek(SeekOrigin.Begin, last - firstId + 1);
+            return r;
+        });
 
-    private static IEnumerable<LogEntry> Read(EventLogReader r)
+    /// <summary>
+    /// Czyta paczkami po 256. Windows potrafi odrzucić paczkę błędem „The array bounds are invalid” (RPC_X_BAD_ARRAY_BOUNDS,
+    /// widziane przy archiwach WEC po przewinięciu) i gubi wtedy cały jej zakres. Dlatego po takim błędzie otwieramy dziennik
+    /// od ostatniego przeczytanego eventu i dalej czytamy po jednym, co działa.
+    /// </summary>
+    private static IEnumerable<LogEntry> Read(long afterId, Func<long, EventLogReader> open)
     {
-        r.BatchSize = 256;
-        while (r.ReadEvent() is { } e)
-            using (e) yield return new LogEntry(LocalId(e), e.LogName, e.Id, e.ToXml);
+        var batch = 256; var last = afterId;
+        while (true)
+        {
+            using var r = open(last); r.BatchSize = batch;
+            var retry = false;
+            while (true)
+            {
+                EventRecord? e;
+                try { e = r.ReadEvent(); }
+                catch (EventLogException) when (batch > 1) { batch = 1; retry = true; break; }
+                if (e is null) break;
+                using (e) { var x = new LogEntry(LocalId(e), e.LogName, e.Id, e.ToXml); last = x.LocalId; yield return x; }
+            }
+            if (!retry) yield break;
+        }
     }
 
     private EventBookmark Bookmark(long id) =>

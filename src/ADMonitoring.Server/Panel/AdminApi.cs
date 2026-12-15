@@ -21,8 +21,10 @@ public static class AdminApi
             var mine = http.Access().Domains(1); IReadOnlyCollection<string> d = string.IsNullOrEmpty(domain) ? mine : [.. mine.Intersect(domain.Split(','), StringComparer.OrdinalIgnoreCase)];
             var en = http.En(); return Results.Ok((await store.AlertsAsync(d, string.IsNullOrEmpty(status) ? null : status, days is { } n ? DateTime.UtcNow.AddDays(-Math.Clamp(n, 1, 3650)) : null, 500, ct)).Select(a => a.In(en)));
         });
+        // nazwy reguł własnych do filtrów na liście alertów
+        g.MapGet("/rule-names", async (IPanelStore store, CancellationToken ct) => (await CustomRules.AllAsync(store, ct)).ToDictionary(r => r.Id, r => r.Name));
         g.MapGet("/alerts/{id}", async (string id, HttpContext http, IPanelStore store, CancellationToken ct) =>
-            await store.AlertAsync(id, ct) is { } a && http.Access().Can(a.Domain, 1) ? Results.Ok(new { Alert = a.In(http.En()), Rule = AlertRules.All.FirstOrDefault(r => r.Id == a.Rule)?.View(http.En()), Notes = await store.AlertNotesAsync(id, ct), CanHandle = http.Access().Can(a.Domain, 3) }) : Results.NotFound());
+            await store.AlertAsync(id, ct) is { } a && http.Access().Can(a.Domain, 1) ? Results.Ok(new { Alert = a.In(http.En()), Rule = AlertRules.All.FirstOrDefault(r => r.Id == a.Rule)?.View(http.En()) ?? (CustomRules.IsCustom(a.Rule) ? (await CustomRules.AllAsync(store, ct)).FirstOrDefault(r => r.Id == a.Rule) is { } c ? new { c.Id, c.Severity, Title = c.Name, c.Description, ThresholdLabel = (string?)null, DefaultThreshold = 0, DefaultMinutes = 0 } : null : null), Notes = await store.AlertNotesAsync(id, ct), CanHandle = http.Access().Can(a.Domain, 3) }) : Results.NotFound());
         g.MapPost("/alerts/{id}", async (string id, AlertUpdate u, HttpContext http, IPanelStore store, CancellationToken ct) =>
         {
             var me = http.Access();
@@ -82,7 +84,61 @@ public static class AdminApi
             await store.AuditAsync(me.Sid, me.Name, http.Ip(), "assignment_delete", $"{a.GroupName}: {a.Role} na {a.Domains}", ct); return Results.NoContent();
         });
 
-        g.MapGet("/rules", async (HttpContext http, IPanelStore store, CancellationToken ct) => { var s = (await store.SettingsAsync(ct)).ToDictionary(x => x.Key, x => x.Value); var en = http.En(); return AlertRules.All.Select(r => new { Rule = r.View(en), Config = AlertEngine.Config(r, s) }); });
+        g.MapGet("/rules", async (HttpContext http, IPanelStore store, CancellationToken ct) =>
+        {
+            var all = await store.SettingsAsync(ct); var s = all.ToDictionary(x => x.Key, x => x.Value); var en = http.En();
+            return new
+            {
+                Builtin = AlertRules.All.Select(r => { var c = AlertEngine.Config(r, s); var (m, t, notes) = BuiltinRules.Describe(r.Id, c); return new { Rule = r.View(en), Config = c, Match = m, Threshold = t, Notes = notes.Select(x => x.For(en)) }; }),
+                Custom = CustomRules.Parse(all), Directory = (await store.DomainsAsync(ct)).Count > 0,
+            };
+        });
+        g.MapPost("/rules/custom", async (CustomRule r, HttpContext http, IPanelStore store, CancellationToken ct) =>
+        {
+            if (CustomRules.Validate(r) is { } err) return http.Error(400, err);
+            var me = http.Access(); var existing = await CustomRules.AllAsync(store, ct);
+            if (r.Id.Length > 0 && !existing.Any(x => x.Id == r.Id)) return Results.NotFound();
+            r = r with { Id = r.Id.Length > 0 ? r.Id : "c-" + Guid.NewGuid().ToString("N")[..10], Name = r.Name.Trim(), Description = r.Description.Trim(), UpdatedBy = me.Name, UpdatedAt = DateTime.UtcNow };
+            await store.SetSettingAsync(new(CustomRules.Prefix + r.Id, JsonSerializer.Serialize(r, Json.Options), me.Name, DateTime.UtcNow), ct);
+            await store.AuditAsync(me.Sid, me.Name, http.Ip(), "rule_custom_save", $"{r.Name}: {(r.Enabled ? "włączona" : "WYŁĄCZONA")}, {r.Severity}", ct);
+            return Results.Ok(r);
+        });
+        g.MapDelete("/rules/custom/{id}", async (string id, HttpContext http, IPanelStore store, CancellationToken ct) =>
+        {
+            if ((await CustomRules.AllAsync(store, ct)).FirstOrDefault(x => x.Id == id) is not { } r) return Results.NotFound();
+            // ustawienia nie mają usuwania; pusta wartość oznacza usuniętą regułę
+            var me = http.Access(); await store.SetSettingAsync(new(CustomRules.Prefix + id, "null", me.Name, DateTime.UtcNow), ct);
+            await store.AuditAsync(me.Sid, me.Name, http.Ip(), "rule_custom_delete", r.Name, ct); return Results.NoContent();
+        });
+        // ile alertów dałaby reguła w ostatnich dniach (z bieżącym katalogiem)
+        g.MapPost("/rules/custom/preview", async (CustomRule r, HttpContext http, IPanelStore store, CancellationToken ct) =>
+        {
+            if (CustomRules.Validate(r) is { } err) return http.Error(400, err);
+            var now = DateTime.UtcNow; var m = r.Match; var doms = http.Access().Domains(1);
+            var q = new EventQuery { Domains = r.Domains.Length > 0 ? [.. doms.Intersect(r.Domains, StringComparer.OrdinalIgnoreCase)] : doms, EventIds = m.EventIds, Actions = m.Actions, Categories = m.Categories, Success = m.Success, From = now.AddDays(-7), To = now };
+            var rows = await store.EventsAsync(q, null, 5000, false, ct);
+            var domains = await store.DomainsAsync(ct);
+            var dcs = m.OnDomainControllers ? (await store.DirectoryAsync(new() { Domains = [.. domains.Select(d => d.Domain)], Types = [DirectoryTypes.Computer], Limit = 50_000 }, ct)).Where(c => ((c.Uac ?? 0) & 0x2000) != 0).Select(c => $"{(c.SamName ?? c.Name).TrimEnd('$')}.{c.Domain}").ToHashSet(StringComparer.OrdinalIgnoreCase) : [];
+            var ctx = await RuleContext.BuildAsync(store, [r], rows, dcs, ct);
+            // dane eventu (pola data.*) są tylko w pełnym evencie; dla podglądu doczytujemy je, póki jest ich niewiele
+            var data = new Dictionary<long, string>();
+            if (CustomRules.UsesData(r)) foreach (var e in rows.Take(500)) if (await store.EventAsync(e.Id, e.Time, doms, ct) is { } f) data[e.Id] = f.Data;
+            var hits = rows.Where(e => (!CustomRules.UsesData(r) || data.ContainsKey(e.Id)) && RuleMatcher.Matches(r, e, data.GetValueOrDefault(e.Id, "{}"), ctx)).OrderBy(e => e.Time).ToList();
+            var alerts = r.Threshold is not { } t ? hits.Count : hits.GroupBy(e => RuleMatcher.Key(e, t.GroupBy, ctx)).Sum(g => AlertEngine.Windows([.. g], t.Minutes, x => (t.Distinct is null ? x.Count : x.Select(e => RuleMatcher.Key(e, t.Distinct, ctx)).Distinct().Count()) >= t.Count).Count());
+            return Results.Ok(new
+            {
+                Scanned = rows.Count, Truncated = rows.Count == 5000 || CustomRules.UsesData(r) && rows.Count > 500, Matched = hits.Count, Alerts = alerts,
+                NeedsDirectory = CustomRules.NeedsDirectory(r) && domains.Count == 0,
+                Sample = hits.TakeLast(8).Reverse().Select(e => new { e.Id, e.Time, e.EventId, e.Action, e.Computer, Actor = RuleMatcher.Label(e, "actor"), Target = RuleMatcher.Label(e, "target"), Member = e.MemberName is null ? null : RuleMatcher.Label(e, "member") }),
+            });
+        });
+        // grupy i OU ze wszystkich domen, do warunków reguł
+        g.MapGet("/rules/objects", async (string type, string q, IPanelStore store, CancellationToken ct) =>
+        {
+            if (type is not (DirectoryTypes.Group or DirectoryTypes.Ou or DirectoryTypes.User or DirectoryTypes.Computer) || q.Trim().Length < 2) return Results.BadRequest();
+            var domains = (await store.DomainsAsync(ct)).Select(d => d.Domain).ToList();
+            return Results.Ok((await store.DirectoryAsync(new() { Domains = domains, Types = [type], Text = q.Trim(), Limit = 30 }, ct)).Select(x => new { x.Sid, Name = x.SamName ?? x.Name, x.Dn, x.Domain }));
+        });
         g.MapPut("/rules/{id}", async (string id, RuleConfig c, HttpContext http, IPanelStore store, CancellationToken ct) =>
         {
             if (AlertRules.All.FirstOrDefault(r => r.Id == id) is not { } r) return Results.NotFound();

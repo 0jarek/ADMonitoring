@@ -18,4 +18,6 @@ Odczyt bez filtra, sprawdzony na serwerze WEC. Usługa EventLog przetrwała wszy
 ## Pułapka
 Gdy zakładka wskazuje pozycję, która jest już tylko w archiwum, Windows **nie zgłasza błędu**: odczyt rusza od najstarszego zdarzenia w bieżącym dzienniku. Agent musi więc porównać numer pierwszego zdarzenia z ostatnim zapisanym i brakujący zakres doczytać z plików `D:\WEC\Archive-ForwardedEvents-*.evtx`.
 
+Odczyt archiwum paczkami (BatchSize 256) po przewinięciu (`Seek`) potrafi się wywrócić błędem „The array bounds are invalid” (RPC_X_BAD_ARRAY_BOUNDS). Ten sam zakres czytany po jednym zdarzeniu przechodzi bez błędu. Agent po takim błędzie otwiera plik od ostatniego przeczytanego zdarzenia i czyta dalej po jednym. Wcześniej agent ponawiał odczyt w kółko i stał w miejscu, a nowe zdarzenia nie docierały do panelu.
+
 Restart całego serwera w trakcie pracy agenta: bez strat. Niesprawdzone: archiwizacja dziennika dokładnie w chwili odczytu.

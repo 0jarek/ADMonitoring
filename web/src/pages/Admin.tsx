@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import { useParams } from 'react-router-dom';
-import { api, qs, useApi, type Domain, type Rule } from '../api';
+import { api, qs, useApi, type Domain } from '../api';
 import { lang, tr } from '../i18n';
 import { auditActions, maintenanceOps, roleHelp, roles } from '../labels';
 import { useMe } from '../me';
+import { Rules } from './Rules';
 import { NL } from '../scope';
-import { Err, n, Sev, State, Time } from '../ui';
+import { Err, n, State, Time } from '../ui';
 
 export function Admin() {
   const { tab = 'dostep' } = useParams(); const me = useMe(); if (!me.isAdmin) return <div className="err">{tr('Ta część jest dla administratorów panelu.', 'This part is for panel administrators.')}</div>;
@@ -100,12 +101,6 @@ function Directory() {
   </div>;
 }
 
-interface RC { rule: Rule; config: { enabled: boolean; threshold: number; minutes: number } }
-function Rules() {
-  const r = useApi<RC[]>('/admin/rules'); const [err, setErr] = useState<string>(); const save = (x: RC, c: Partial<RC['config']>) => { setErr(undefined); api(`/admin/rules/${x.rule.id}`, 'PUT', { ...x.config, ...c }).then(r.reload, e => { setErr(e.message); r.reload(); }); };
-  return <><Err e={err} /><div className="card flush"><State {...r} empty={r.data ? false : undefined}><div className="tw"><table><thead><tr><th>{tr('Włączona', 'Enabled')}</th><th>{tr('Reguła', 'Rule')}</th><th>{tr('Ważność', 'Severity')}</th><th>{tr('Próg', 'Threshold')}</th><th>{tr('Okno (min)', 'Window (min)')}</th></tr></thead><tbody>{r.data?.map(x => <tr key={x.rule.id}><td><input type="checkbox" aria-label={x.rule.title} checked={x.config.enabled} onChange={e => save(x, { enabled: e.target.checked })} /></td><td><b>{x.rule.title}</b><div className="muted small">{x.rule.description}</div></td><td><Sev s={x.rule.severity} /></td>
-    {(['threshold', 'minutes'] as const).map(k => <td key={k}>{(k === 'threshold' ? x.rule.defaultThreshold : x.rule.defaultMinutes) > 0 && <label className="field small" style={{ width: 120 }}><input type="number" min={1} defaultValue={x.config[k]} key={x.config[k]} onBlur={e => { const v = +e.target.value; if (v !== x.config[k]) save(x, { [k]: v }); }} />{k === 'threshold' && x.rule.thresholdLabel}</label>}</td>)}</tr>)}</tbody></table></div></State></div></>;
-}
 
 interface Req { id: string; kind: string; parameters: string; reason: string; requestedBySid: string; requestedBy: string; requestedAt: string; expiresAt: string; decidedBy: string | null; decidedAt: string | null; status: string; result: string | null }
 interface Ret { policy: { archiveAfterMonths: number | null; deleteAfterMonths: number | null } | null; fourEyes: boolean; requests: Req[]; log: { id: number; time: string; operation: string; details: string }[]; logIntact: boolean; canRequest: boolean; mySid: string }

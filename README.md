@@ -2,7 +2,7 @@
 
 Audyt Active Directory na podstawie eventów zebranych przez Windows Event Collector (WEC). Agent na serwerze WEC rozkłada eventy na pola i przekazuje je do bazy. Panel WWW pokazuje, kto, co, kiedy i skąd zmienił, łączy zdarzenia ze sobą, śledzi konta po SID i zgłasza alerty.
 
-**Stan: wersja alfa 1.4 (POC)**, przetestowana w środowisku testowym: 5 domen w 3 lasach bez relacji zaufania, Server 2022 i 2025. Panel po polsku i angielsku. Nie jest gotowa do produkcji, zob. [znane ograniczenia](docs/projekt.md#znane-ograniczenia).
+**Stan: wersja alfa 1.5 (POC)**, przetestowana w środowisku testowym: 5 domen w 3 lasach bez relacji zaufania, Server 2022 i 2025. Panel po polsku i angielsku. Nie jest gotowa do produkcji, zob. [znane ograniczenia](docs/projekt.md#znane-ograniczenia).
 
 Jak to działa, na diagramach: [docs/architektura.md](docs/architektura.md).
 
@@ -22,7 +22,7 @@ W skrócie: dwa serwery (WEC z agentem i serwer aplikacji z bazą), jedno Enterp
 | | |
 |---|---|
 | [Jak to działa](docs/architektura.md) | diagramy: przepływ eventów, połączenia i konta, prawa w bazie, logowanie, dwóch administratorów |
-| [Instrukcja panelu](docs/instrukcja.md) | co gdzie jest, ustawienia języka i daty, obsługa alertów, śledztwo, role, retencja |
+| [Instrukcja panelu](docs/instrukcja.md) | co gdzie jest, ustawienia języka i daty, obsługa alertów, reguły własne i proste (zmiana grupy, obiektów w OU), kopiowanie eventów z anonimizacją, śledztwo, role, retencja |
 | [Wdrożenie](docs/instalacja.md) | wymagania, ruch sieciowy, konta i uprawnienia, instalacja krok po kroku, diagnostyka |
 | [Bezpieczeństwo](docs/bezpieczenstwo.md) | zasady kont, łącza, niezmienność, dwóch administratorów, przed czym to **nie** chroni |
 | [Projekt](docs/projekt.md) | budowa, decyzje, ograniczenia, dalsze kroki |

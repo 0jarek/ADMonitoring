@@ -256,4 +256,43 @@ public abstract class StoreContract
         var age = (await s.Panel.AlertsAsync(Contoso, null, null, 100, default)).Single(a => a.Rule == "password_age_reset");
         Assert.Equal("S-1-5-21-7-9", age.SubjectSid); Assert.StartsWith("Najpierw wymuszono", age.Details);
     }
+
+    [SkippableFact]
+    public async Task Custom_rules_fire_for_groups_in_an_ou_nested_groups_copies_and_thresholds()
+    {
+        var s = await Create(); var now = DateTime.UtcNow; now = now.AddTicks(-(now.Ticks % TimeSpan.TicksPerSecond)); var t = now.AddMinutes(-20); long id = 1;
+        const string Ou = "OU=Grupy,DC=contoso,DC=test";
+        // Wrazliwe <- Posrednia <- Kadry (zagnieżdżenie), Finanse w OU, Inne poza wszystkim
+        DirectoryObject G(string guid, string name, string dn, string sid, params string[] m) => Obj(guid, "group", name, dn, sid, null, m);
+        var fin = G("{10}", "Finanse", $"CN=Finanse,{Ou}", "S-1-5-21-9-1001"); var kadry = G("{11}", "Kadry", "CN=Kadry,CN=Users,DC=contoso,DC=test", "S-1-5-21-9-1002");
+        var pos = G("{12}", "Posrednia", "CN=Posrednia,CN=Users,DC=contoso,DC=test", "S-1-5-21-9-1004", kadry.Dn); var wra = G("{13}", "Wrazliwe", "CN=Wrazliwe,CN=Users,DC=contoso,DC=test", "S-1-5-21-9-1003", pos.Dn);
+        var inne = G("{14}", "Inne", "CN=Inne,CN=Users,DC=contoso,DC=test", "S-1-5-21-9-1005");
+        await s.Ingest.SaveDirectoryAsync(new("a", "contoso.test", "s1", [fin, kadry, pos, wra, inne]), default);
+        await s.Ingest.CompleteDirectoryAsync(new("a", "contoso.test", "s1", "CONTOSO", "S-1-5-21-9", 5, []), default);
+
+        List<AuditEvent> l = [E(id++, t)];      // Domain Admins
+        foreach (var g in new[] { fin, kadry, wra, inne }) l.Add(E(id++, t.AddMinutes(1), 4728) with { TargetSid = g.Sid, TargetName = g.Name });
+        await s.Ingest.InsertAsync(l, default);
+
+        var priv = BuiltinRules.Describe("privileged_member_added", new(true, 0, 0));
+        CustomRule[] rules =
+        [
+            new() { Id = "c-ou", Name = "Grupy z OU", Severity = "high", Match = new() { Categories = [Categories.Group], Target = new() { InOus = [Ou] } } },
+            new() { Id = "c-nest", Name = "Grupy w Wrazliwe", Severity = "high", Match = new() { Categories = [Categories.Group], Target = new() { InGroups = [new(wra.Sid!, "Wrazliwe")] } } },
+            new() { Id = "c-priv", Name = "Kopia", BasedOn = "privileged_member_added", Match = priv.Match! },
+            new() { Id = "c-many", Name = "Seria zmian", Match = new() { Actions = ["member_added"] }, Threshold = new(3, 10, "actor", null) },
+            new() { Id = "c-off", Name = "Wyłączona", Enabled = false, Match = new() { Actions = ["member_added"] } },
+        ];
+        foreach (var r in rules) { Assert.Null(CustomRules.Validate(r)); await s.Panel.SetSettingAsync(new(CustomRules.Prefix + r.Id, System.Text.Json.JsonSerializer.Serialize(r, Json.Options), "test", now), default); }
+        for (var run = 0; run < 2; run++) while (await new AlertEngine(s.Panel, new(s.Panel), NullLogger<AlertEngine>.Instance).RunAsync(now, default)) { }
+
+        var alerts = await s.Panel.AlertsAsync(Contoso, null, null, 100, default);
+        string[] Subjects(string rule) => [.. alerts.Where(a => a.Rule == rule).Select(a => a.SubjectName!).Order()];
+        Assert.Equal(["Finanse"], Subjects("c-ou"));
+        Assert.Equal(["Kadry", "Wrazliwe"], Subjects("c-nest"));
+        Assert.Equal(alerts.Count(a => a.Rule == "privileged_member_added"), alerts.Count(a => a.Rule == "c-priv"));
+        Assert.Equal(5, Assert.Single(alerts, a => a.Rule == "c-many").EventCount);
+        Assert.DoesNotContain(alerts, a => a.Rule == "c-off");
+        Assert.Equal("high", alerts.First(a => a.Rule == "c-ou").Severity);
+    }
 }

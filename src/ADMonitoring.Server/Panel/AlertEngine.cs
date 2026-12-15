@@ -30,7 +30,8 @@ public sealed class AlertEngine(IPanelStore store, NameResolver names, ILogger<A
     /// <summary>Zwraca true, gdy zostały kolejne eventy do sprawdzenia.</summary>
     public async Task<bool> RunAsync(DateTime now, CancellationToken ct)
     {
-        var settings = (await store.SettingsAsync(ct)).ToDictionary(s => s.Key, s => s.Value);
+        var all = await store.SettingsAsync(ct); var settings = all.ToDictionary(s => s.Key, s => s.Value);
+        var custom = CustomRules.Parse(all).Where(r => r.Enabled).ToList();
         var cfg = AlertRules.All.ToDictionary(r => r.Id, r => Config(r, settings));
         var pos = _confirmed >= 0 ? _confirmed : settings.TryGetValue(PositionKey, out var p) ? long.Parse(p) : 0;
         var events = await store.NewEventsAsync(pos, 2000, ct);
@@ -45,16 +46,17 @@ public sealed class AlertEngine(IPanelStore store, NameResolver names, ILogger<A
                 await Raise(h.Rule, h.Key, e.Domain, h.Title, h.Details, h.SubjectSid, h.SubjectName, e.Time, e.Time, 1, h.Query, now, ct);
         if (cfg["dangerous_acl"].Enabled) await Acl(fresh, domains, now, ct);
         if (fresh.Count > 0) await Thresholds(fresh, cfg, now, ct);
+        if (fresh.Count > 0 && custom.Count > 0) await Custom(custom, fresh, dcs, now, ct);
         if (events.Count < 2000) await Health(cfg, dcs, now, ct);
 
         if (events.Count > 0) { _confirmed = events[^1].Id; await store.SetSettingAsync(new(PositionKey, _confirmed.ToString(), "system", now), ct); }
         return events.Count == 2000;
     }
 
-    private Task Raise(string rule, string key, string domain, Txt title, Txt details, string? sid, string? name, DateTime first, DateTime last, int count, Dictionary<string, string> query, DateTime now, CancellationToken ct) =>
+    private Task Raise(string rule, string key, string domain, Txt title, Txt details, string? sid, string? name, DateTime first, DateTime last, int count, Dictionary<string, string> query, DateTime now, CancellationToken ct, string? severity = null) =>
         store.RaiseAlertAsync(new()
         {
-            Id = Guid.NewGuid().ToString("N"), DedupeKey = $"{rule}|{key}", Rule = rule, Severity = AlertRules.Get(rule).Severity, Domain = domain, Title = title.Pl, Details = details.Pl, TitleEn = title.En, DetailsEn = details.En, SubjectSid = sid, SubjectName = name,
+            Id = Guid.NewGuid().ToString("N"), DedupeKey = $"{rule}|{key}", Rule = rule, Severity = severity ?? AlertRules.Get(rule).Severity, Domain = domain, Title = title.Pl, Details = details.Pl, TitleEn = title.En, DetailsEn = details.En, SubjectSid = sid, SubjectName = name,
             FirstEvent = first, LastEvent = last, EventCount = count, Query = JsonSerializer.Serialize(query.Where(x => x.Value.Length > 0).ToDictionary(), Json.Options), CreatedAt = now, UpdatedAt = now,
         }, ct);
 
@@ -144,6 +146,61 @@ public sealed class AlertEngine(IPanelStore store, NameResolver names, ILogger<A
                     if ((await store.EventsAsync(new() { Domains = [dom.Key], TargetSids = [del.TargetSid!], Actions = ["user_created"], From = del.Time.AddHours(-l.Threshold), To = del.Time }, null, 1, false, ct)).FirstOrDefault() is { } born)
                         await Raise("short_lived_account", del.TargetSid!, dom.Key, new($"Konto {del.TargetName} istniało {Math.Max(1, (int)(del.Time - born.Time).TotalMinutes)} min", $"Account {del.TargetName} existed {Math.Max(1, (int)(del.Time - born.Time).TotalMinutes)} min"), new($"Utworzył: {born.ActorName}, usunął: {del.ActorName}.", $"Created by {born.ActorName}, deleted by {del.ActorName}."), del.TargetSid, del.TargetName, born.Time, del.Time, 2, new() { ["sid"] = del.TargetSid! }, now, ct);
         }
+    }
+
+    // eventy pasujące do reguł progowych z ostatnich okien; po restarcie usługi okna liczą się od nowa
+    private readonly Dictionary<string, List<EventFull>> _buffer = [];
+
+    private async Task Custom(List<CustomRule> rules, List<EventFull> fresh, HashSet<string> dcs, DateTime now, CancellationToken ct)
+    {
+        // bufor też, żeby klucz progu (np. DN celu z katalogu) wychodził tak samo jak w poprzednim przebiegu
+        var ctx = await RuleContext.BuildAsync(store, rules, fresh.Concat(_buffer.Values.SelectMany(x => x)), dcs, ct);
+        foreach (var id in _buffer.Keys.Except(rules.Where(r => r.Threshold is not null).Select(r => r.Id)).ToList()) _buffer.Remove(id);
+        foreach (var r in rules)
+        {
+            var hits = fresh.Where(e => RuleMatcher.Matches(r, e, e.Data, ctx)).ToList();
+            if (r.Threshold is not { } t)
+            {
+                foreach (var e in hits)
+                    await Raise(r.Id, $"{e.Computer}|{e.Channel}|{e.RecordId}|{e.Time.Ticks}", e.Domain, CustomTitle(r, e), CustomDetails(e), e.TargetSid ?? e.ActorSid, e.TargetName ?? RuleMatcher.Rdn(e.ObjectDn) ?? e.ActorName, e.Time, e.Time, 1,
+                        e.CorrelationId is not null ? new() { ["correlationId"] = e.CorrelationId } : new() { ["computer"] = e.Computer, ["eventId"] = e.EventId.ToString(), ["from"] = e.Time.AddSeconds(-1).ToString("O"), ["to"] = e.Time.AddSeconds(1).ToString("O") }, now, ct, r.Severity);
+                continue;
+            }
+            if (!_buffer.TryGetValue(r.Id, out var buf)) _buffer[r.Id] = buf = [];
+            if (hits.Count == 0) continue;
+            buf.AddRange(hits); var newest = buf.Max(e => e.Time); buf.RemoveAll(e => e.Time < newest.AddMinutes(-2 * t.Minutes));
+            if (buf.Count > 20_000) buf.RemoveRange(0, buf.Count - 20_000);
+            var added = hits.Select(e => e.Id).ToHashSet();
+            int Size(List<EventFull> x) => t.Distinct is null ? x.Count : x.Select(e => RuleMatcher.Key(e, t.Distinct, ctx)).Distinct().Count();
+            foreach (var g in buf.GroupBy(e => RuleMatcher.Key(e, t.GroupBy, ctx)))
+                foreach (var win in Windows([.. g.OrderBy(e => e.Time)], t.Minutes, x => Size(x) >= t.Count).Where(w => w.Any(e => added.Contains(e.Id))))
+                {
+                    var label = RuleMatcher.Label(win[0], t.GroupBy); var n = Size(win);
+                    var values = t.Distinct is null ? null : string.Join(", ", win.Select(e => RuleMatcher.Label(e, t.Distinct)).Distinct(StringComparer.OrdinalIgnoreCase).Take(15));
+                    var q = new Dictionary<string, string> { ["domain"] = win[0].Domain };
+                    if (r.Match.EventIds.Length == 1) q["eventId"] = r.Match.EventIds[0].ToString();
+                    if (r.Match.Actions.Length == 1) q["action"] = r.Match.Actions[0];
+                    switch (t.GroupBy) { case "actor" when win[0].ActorSid is { } s: q["actorSid"] = s; break; case "computer": q["computer"] = win[0].Computer; break; case "target" when win[0].TargetSid is { } s: q["sid"] = s; break; }
+                    // prosta reguła ma obiekt w nazwie, więc nie powtarzamy go w tytule
+                    var title = t.Count == 1 && r.Name.Contains(label, StringComparison.OrdinalIgnoreCase) ? r.Name : $"{r.Name}: {(t.Count > 1 ? $"{n} × " : "")}{label}";
+                    var ids = string.Join(", ", win.Select(e => e.EventId).Distinct()); var who = string.Join(", ", win.Select(e => RuleMatcher.Label(e, "actor")).Distinct(StringComparer.OrdinalIgnoreCase).Take(5));
+                    await Raise(r.Id, $"{g.Key}|{win[0].Time:yyyyMMddHHmmss}", win[0].Domain, Txt.Same(title),
+                        values is null ? new($"Eventów: {win.Count} ({ids}). Wykonał: {who}.", $"Events: {win.Count} ({ids}). By: {who}.") : new($"Wartości: {values}{(n > 15 ? "…" : "")}", $"Values: {values}{(n > 15 ? "…" : "")}"),
+                        t.GroupBy == "actor" ? win[0].ActorSid : t.GroupBy == "target" ? win[0].TargetSid : null, label, win[0].Time, win[^1].Time, win.Count, Range(win, q), now, ct, r.Severity);
+                }
+        }
+    }
+
+    private static Txt CustomTitle(CustomRule r, EventRow e)
+    {
+        var target = e.TargetName ?? RuleMatcher.Rdn(e.ObjectDn) ?? e.ActorName ?? "?";
+        return Txt.Same(e.MemberName is not null || e.MemberSid is not null ? $"{r.Name}: {RuleMatcher.Rdn(e.MemberName) ?? e.MemberSid} → {target}" : $"{r.Name}: {target}");
+    }
+
+    private static Txt CustomDetails(EventRow e)
+    {
+        var who = RuleMatcher.Label(e, "actor"); var attr = e.Attribute is null ? "" : $" {e.Attribute}";
+        return new($"Event {e.EventId} ({e.Action}{attr}) na {e.Computer}. Wykonał: {who}.", $"Event {e.EventId} ({e.Action}{attr}) on {e.Computer}. By {who}.");
     }
 
     private async Task Health(Dictionary<string, RuleConfig> cfg, HashSet<string> dcs, DateTime now, CancellationToken ct)

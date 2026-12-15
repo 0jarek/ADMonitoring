@@ -54,7 +54,14 @@ function Set-PrivateDir([string]$Path, [string]$Account, [string]$Right) {
 
 function Expand-App([string]$Zip, [string]$Dir, [string[]]$Service) {
     foreach ($s in $Service) { if (Get-Service $s -ErrorAction SilentlyContinue) { Stop-Service $s -Force -ErrorAction SilentlyContinue } }
-    Start-Sleep 2
+    # zatrzymanie usługi nie czeka na koniec procesu (np. tuż po starcie systemu); pliki są wolne dopiero, gdy proces zniknie
+    $full = [IO.Path]::GetFullPath($Dir).TrimEnd('\') + '\'
+    for ($i = 0; $i -lt 60; $i++) {
+        $p = @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($full, [StringComparison]::OrdinalIgnoreCase) })
+        if (-not $p) { break }
+        if ($i -eq 30) { $p | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue } }
+        Start-Sleep 1
+    }
     if (Test-Path $Dir) { Get-ChildItem $Dir | Where-Object Name -ne 'appsettings.Production.json' | Remove-Item -Recurse -Force }
     New-Item -ItemType Directory -Force $Dir | Out-Null
     Add-Type -AssemblyName System.IO.Compression.FileSystem
