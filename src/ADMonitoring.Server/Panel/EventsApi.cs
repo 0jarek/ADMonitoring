@@ -125,6 +125,15 @@ public static class EventsApi
             });
         });
 
+        // kopia bez danych organizacji; XML tylko dla tych, którzy widzą surowy event
+        g.MapGet("/events/{id:long}/anonymized", async (long id, DateTime time, HttpContext http, IPanelStore store, CancellationToken ct) =>
+        {
+            var a = http.Access();
+            if (await store.EventAsync(id, time, a.Domains(1), ct) is not { } e) return Results.NotFound();
+            var (xml, message) = (await Anonymizer.CreateAsync(store, ct)).Anonymize(e.Xml, Message(e.Xml));
+            return Results.Ok(new { Xml = a.Can(e.Domain, 2) ? xml : null, Message = message });
+        });
+
         g.MapGet("/events/export", async (EventFilterBinder f, HttpContext http, IPanelStore store, bool? archive, CancellationToken ct) =>
         {
             var a = http.Access(); var q = await Expand(f.Value, a, store, ct, level: 2);

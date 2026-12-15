@@ -60,7 +60,12 @@ export function Popover({ label, children, right }: { label: ReactNode; children
   return <div style={{ position: 'relative' }} ref={ref}><button className="btn" aria-expanded={open} onClick={() => set(!open)}>{label}<span aria-hidden>▾</span></button>{open && <div className={'pop' + (right ? ' right' : '')}>{children(() => set(false))}</div>}</div>;
 }
 
-export function Copy({ text }: { text: string }) {
-  const [ok, set] = useState(false);
-  return <button className="btn link small" onClick={() => { navigator.clipboard?.writeText(text).then(() => { set(true); setTimeout(() => set(false), 1500); }); }}>{ok ? tr('skopiowano', 'copied') : tr('kopiuj', 'copy')}</button>;
+export function Copy({ text, get, label, title }: { text?: string; get?: () => Promise<string>; label?: string; title?: string }) {
+  const [state, set] = useState<'' | 'ok' | 'err'>('');
+  const done = (s: 'ok' | 'err') => { set(s); setTimeout(() => set(''), 1500); };
+  // ClipboardItem z obietnicą: przeglądarka uznaje kliknięcie, choć tekst przychodzi z serwera chwilę później
+  const copy = () => (get && typeof ClipboardItem !== 'undefined'
+    ? navigator.clipboard.write([new ClipboardItem({ 'text/plain': get().then(t => new Blob([t], { type: 'text/plain' })) })])
+    : (get ? get() : Promise.resolve(text ?? '')).then(t => navigator.clipboard.writeText(t))).then(() => done('ok'), () => done('err'));
+  return <button className="btn link small" title={title} onClick={copy}>{state === 'ok' ? tr('skopiowano', 'copied') : state === 'err' ? tr('nie udało się', 'failed') : label ?? tr('kopiuj', 'copy')}</button>;
 }

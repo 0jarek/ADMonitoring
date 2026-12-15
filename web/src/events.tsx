@@ -46,8 +46,11 @@ export function EventTable({ filter, scoped = true, limit = 50, hide = [], none 
 
 const Section = ({ t, children }: { t: string; children: ReactNode }) => <section><h3>{t}</h3>{children}</section>;
 
+const anonHelp = tr('Bez danych organizacji: SID-y domen, konta, domeny, komputery, adresy IP i dane osobowe zastąpione stałymi zamiennikami. To samo konto ma ten sam zamiennik we wszystkich eventach.', 'Without organization data: domain SIDs, accounts, domains, computers, IP addresses and personal data replaced with stable substitutes. The same account gets the same substitute in every event.');
+
 export function EventDrawer({ id, time, onClose, onOpen }: { id: number; time: string; onClose: () => void; onOpen: (e: { id: number; time: string }) => void }) {
   const { data: d, loading, error } = useApi<EventDetail>(`/events/${id}${qs({ time })}`); const [raw, setRaw] = useState(false); const e = d?.event;
+  const anon = () => api<{ xml: string | null; message: string | null }>(`/events/${id}/anonymized${qs({ time })}`);
   const fields = useMemo(() => { try { return Object.entries(JSON.parse(e?.data ?? '{}') as Record<string, string>); } catch { return []; } }, [e]);
   return <Drawer onClose={onClose} title={e ? <><h2>{actionName(e)}</h2><div className="chips small muted" style={{ marginTop: 4 }}><Cat c={e.category} /><Time t={e.time} /><span>{e.domain}</span><Result e={e} /></div></> : <h2>{tr('Zdarzenie', 'Event')}</h2>}>
     <State loading={loading} error={error} empty={d ? false : undefined}>{d && e && <div style={{ display: 'grid', gap: 20 }}>
@@ -79,8 +82,8 @@ export function EventDrawer({ id, time, onClose, onOpen }: { id: number; time: s
       {d.related.length > 0 && <Section t={`${tr('Ta sama operacja', 'Same operation')} (${d.related.length})`}><div className="tw"><table><tbody>{d.related.map(r => <tr key={r.id} className="row" onClick={() => onOpen(r)}><td><Time t={r.time} /></td><td>{actionName(r)}</td><td className="wrap"><Subject e={r} names={d.names} gpos={d.gpos} /></td></tr>)}</tbody></table></div></Section>}
 
       <Section t={tr('Wszystkie pola', 'All fields')}><dl className="facts small">{fields.map(([k, v]) => <div key={k} style={{ display: 'contents' }}><dt>{k}</dt><dd className="mono">{v === '' ? '-' : /UserAccountControl|UacValue/.test(k) && /^0x/.test(v) ? `${v} ${k.includes('Uac') ? `(${uacText(parseInt(v, 16))})` : ''}` : v}</dd></div>)}</dl></Section>
-      {d.message && <Section t={tr('Opis z Windows', 'Windows message')}><pre>{d.message}</pre></Section>}
-      <Section t={tr('Oryginalny event', 'Original event')}>{d.canSeeRaw ? <><div className="chips"><button className="btn" onClick={() => setRaw(!raw)}>{raw ? tr('Ukryj XML', 'Hide XML') : tr('Pokaż XML', 'Show XML')}</button><Copy text={e.xml} /></div>{raw && <pre>{e.xml}</pre>}</> : <p className="muted">{tr('Surowy XML widzi rola Audytor i wyższe.', 'Raw XML is visible to the Auditor role and above.')}</p>}</Section>
+      {d.message && <Section t={tr('Opis z Windows', 'Windows message')}><div className="chips"><Copy text={d.message} /><Copy get={() => anon().then(x => x.message ?? '')} label={tr('kopiuj zanonimizowane', 'copy anonymized')} title={anonHelp} /></div><pre>{d.message}</pre></Section>}
+      <Section t={tr('Oryginalny event', 'Original event')}>{d.canSeeRaw ? <><div className="chips"><button className="btn" onClick={() => setRaw(!raw)}>{raw ? tr('Ukryj XML', 'Hide XML') : tr('Pokaż XML', 'Show XML')}</button><Copy text={e.xml} /><Copy get={() => anon().then(x => x.xml ?? '')} label={tr('kopiuj zanonimizowane', 'copy anonymized')} title={anonHelp} /></div>{raw && <pre>{e.xml}</pre>}</> : <p className="muted">{tr('Surowy XML widzi rola Audytor i wyższe.', 'Raw XML is visible to the Auditor role and above.')}</p>}</Section>
     </div>}</State>
   </Drawer>;
 }

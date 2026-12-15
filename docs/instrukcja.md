@@ -46,6 +46,17 @@ Przykład: ktoś dodał konto do Domain Admins.
 4. **Historia członka**: co dodane konto robiło od tej chwili.
 5. **Ten sam adres IP**: jakie inne konta używały tego komputera.
 
+### Kopiowanie eventu
+Przy opisie z Windows i przy oryginalnym XML są dwa przyciski:
+- **kopiuj**: tekst bez zmian;
+- **kopiuj zanonimizowane**: kopia do wysłania na zewnątrz, np. do dostawcy, na forum albo do zgłoszenia.
+
+Anonimizacja zastępuje SID-y domen, nazwy kont, grup, komputerów i domen (NetBIOS, DNS, DN), adresy IP, nazwy zadań i usług oraz atrybuty z danymi osobowymi (imię, nazwisko, e-mail, telefon, opis...). Zostają nazwy wbudowane (SYSTEM, Administrator, Domain Admins...), numery RID, GUID-y, kody błędów i czasy, bo nic nie zdradzają, a są potrzebne do analizy.
+
+Zamienniki są stałe: to samo konto ma ten sam zamiennik (np. `user-5ba47d72`) w każdym evencie i w opisie z Windows, a NetBIOS i DNS tej samej domeny dostają ten sam znacznik (`DOM-416E71AE`, `dom-416e71ae.test`). Adresy z jednej podsieci zostają w jednej podsieci. Zamienniki powstają z tajnego klucza tej instalacji (HMAC-SHA256): bez niego nie da się ich odwrócić ani zgadnąć, sprawdzając popularne nazwy.
+
+Anonimizacja rozpoznaje dane po polach eventu i po znanych domenach. Wolny tekst, np. adres e-mail z obcej domeny w opisie, może zostać bez zmian, więc przed wysłaniem przejrzyj kopię. Zanonimizowany XML widzi ta sama rola co oryginalny (Audytor), opis z Windows także pozostałe role.
+
 ## Wybrane reguły
 - **Odnowiony wiek hasła bez zmiany hasła** (wysoka): ktoś zaznaczył i zaraz odznaczył „Użytkownik musi zmienić hasło przy następnym logowaniu” albo ustawił `pwdLastSet = -1`. Data ostatniej zmiany hasła przesuwa się na teraz, choć hasło jest stare, więc konto omija politykę wygasania haseł. Ślad to event 4738 z nową datą `PasswordLastSet`, przy którym dla tego konta nie ma 4723, 4724 ani 4720. Poziom jest wysoki, bo żaden zwykły proces tego nie wymaga, a stare, być może wykradzione hasło działa dalej.
 
