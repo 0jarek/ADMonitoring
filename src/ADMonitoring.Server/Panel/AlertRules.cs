@@ -83,7 +83,7 @@ public static class SingleEventRules
             // edycja GPO to seria eventów, także w podkontenerach Machine i User; jeden alert na GPO i wykonawcę na godzinę
             var id = NameResolver.GpoId(e.ObjectDn); var link = e.Attribute == "gPLink";
             if (link || id is not null)
-                yield return new("gpo_changed", link ? new($"Linki GPO: {Rdn(e.ObjectDn)}", $"GPO links: {Rdn(e.ObjectDn)}") : Txt.Same($"GPO {gpoName(id!) ?? id}"), By(e), e.ActorSid, e.ActorName, $"{(link ? e.ObjectDn : id)}|{e.ActorSid}|{e.Time:yyyyMMddHH}", new() { ["category"] = "gpo", ["text"] = link ? e.ObjectDn! : id!, ["domain"] = e.Domain });
+                yield return new("gpo_changed", link ? new($"Linki GPO: {Rdn(e.ObjectDn)}", $"GPO links: {Rdn(e.ObjectDn)}") : Txt.Same($"GPO {gpoName(id!) ?? id}"), By(e), e.ActorSid, e.ActorName, $"{(link ? e.ObjectDn : id)}|{e.ActorSid}|{e.Time:yyyyMMddHH}", new() { ["category"] = "gpo", ["text"] = link ? e.ObjectDn!.Clip(400) : id!, ["domain"] = e.Domain });
         }
     }
 }

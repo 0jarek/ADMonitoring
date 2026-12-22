@@ -46,6 +46,7 @@ async Task RunIngest()
         {
             var name = string.IsNullOrEmpty(o.CertificateName) ? Certificates.MachineName() : o.CertificateName;
             h.ServerCertificateSelector = (_, _) => Certificates.Machine(name);
+            h.CheckCertificateRevocation = o.CheckCertificateRevocation;
             h.ClientCertificateMode = ClientCertificateMode.RequireCertificate;
             h.ClientCertificateValidation = (cert, chain, errors) => Certificates.IsAllowed(cert, chain, errors, o);
         }));
@@ -61,7 +62,7 @@ async Task RunMaintenance()
     var o = b.Configuration.GetSection("Maintenance").Get<MaintenanceOptions>() ?? new(); var access = b.Configuration.GetSection("Access").Get<AccessOptions>() ?? new();
     var store = StorageSetup.Maintenance(b.Configuration);
     b.Services.AddSingleton(store); b.Services.AddSingleton<IAdminCheck>(new AdLookup(access));
-    b.Services.AddSingleton(s => new MaintenanceRunner(store, s.GetRequiredService<IAdminCheck>(), s.GetRequiredService<ILogger<MaintenanceRunner>>()));
+    b.Services.AddSingleton(s => new MaintenanceRunner(store, s.GetRequiredService<IAdminCheck>(), s.GetRequiredService<ILogger<MaintenanceRunner>>(), TimeSpan.FromHours(o.ExecutionDelayHours)));
     b.Services.AddSingleton(o); b.Services.AddHostedService<MaintenanceWorker>();
     await b.Build().RunAsync();
 }

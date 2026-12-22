@@ -8,10 +8,10 @@ namespace ADMonitoring.Tests;
 public sealed record Stores(IIngestStore Ingest, IPanelStore Panel, IMaintenanceStore Maintenance);
 
 /// <summary>Wymagania wobec każdego silnika bazy. Nowy silnik: klasa pochodna z Create, Exec i OwnerScalar.</summary>
-public abstract class StoreContract
+public abstract partial class StoreContract
 {
     protected abstract Task<Stores> Create(bool fourEyes = true);
-    /// <summary>Wykonuje SQL na koncie o podanej roli: ingest, panel albo owner.</summary>
+    /// <summary>Wykonuje SQL na koncie o podanej roli: ingest, panel, owner albo archive (właściciel w bazie archiwum).</summary>
     protected abstract Task Exec(string role, string sql);
 
     private static readonly DateTime T0 = new(2026, 12, 11, 10, 0, 0, DateTimeKind.Utc);
@@ -136,7 +136,7 @@ public abstract class StoreContract
         var jan = Obj("{1}", "user", "jan", "CN=Jan,DC=contoso,DC=test", "S-1-5-21-9-1", 512 | 0x10000 | 0x400000); var grp = Obj("{2}", "group", "Admini", "CN=Admini,DC=contoso,DC=test", "S-1-5-21-9-512", null, "CN=JAN,DC=contoso,DC=test"); var ewa = Obj("{3}", "user", "ewa", "CN=Ewa,DC=contoso,DC=test", "S-1-5-21-9-3", 514);
         async Task<bool> Sync(string snap, int count, params DirectoryObject[] o) { await s.Ingest.SaveDirectoryAsync(new("a", "contoso.test", snap, [.. o]), default); return await s.Ingest.CompleteDirectoryAsync(new("a", "contoso.test", snap, "CONTOSO", "S-1-5-21-9", count, new() { ["minPwdLength"] = "7" }), default); }
         Assert.True(await Sync("s1", 3, jan, grp, ewa));
-        Assert.Equal("jan", Assert.Single(await s.Panel.MembersAsync(["{2}"], default)).SamName); Assert.Equal("{2}", Assert.Single(await s.Panel.ParentsAsync("contoso.test", [jan.Dn], default)).Guid);
+        Assert.Equal("jan", Assert.Single(await s.Panel.MembersAsync(["{2}"], default)).SamName); Assert.Equal("{2}", Assert.Single(await s.Panel.ParentsAsync(await s.Panel.DirectoryByGuidAsync([jan.Guid], default), default)).Guid);
         Assert.Contains(await s.Ingest.IdentitiesAsync(default), i => i is { NetBios: "CONTOSO", SamName: "jan", Sid: "S-1-5-21-9-1" });
         Assert.False(await Sync("s2", 99, jan));        // niepełna migawka niczego nie usuwa
         Assert.Equal(3, (await s.Panel.DirectoryAsync(new() { Domains = Contoso }, default)).Count);
@@ -199,7 +199,7 @@ public abstract class StoreContract
         await Runner(s, "S-A", "S-B").RunRequestsAsync(now, default); Assert.Equal(2, await s.Panel.CountAsync(q, default));       // sam wniosek nic nie robi
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => s.Panel.DecideRequestAsync("r1", true, "S-A", "ala", default)); Assert.Contains("inny administrator", ex.Message);
         await s.Panel.DecideRequestAsync("r1", true, "S-B", "bob", default);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => s.Panel.DecideRequestAsync("r1", false, "S-B", "bob", default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => s.Panel.DecideRequestAsync("r1", true, "S-B", "bob", default));
         await Runner(s, "S-A", "S-B").RunRequestsAsync(now, default);
         Assert.Equal(1, await s.Panel.CountAsync(q, default)); Assert.Equal("executed", (await s.Panel.RequestsAsync(default))[0].Status);
     }

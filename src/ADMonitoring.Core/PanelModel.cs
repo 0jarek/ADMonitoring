@@ -29,6 +29,8 @@ public sealed record EventQuery
     /// <summary>Szukanie po fragmencie w nazwach, obiektach, wartościach i adresach.</summary>
     public string? Text { get; init; }
     public bool ExcludeMachineActors { get; init; }
+    /// <summary>Pole z danych eventu o dokładnie tej wartości (tylko nazwy i wartości bez znaków specjalnych JSON).</summary>
+    public KeyValuePair<string, string>? DataField { get; init; }
 }
 
 public record EventRow
@@ -118,7 +120,7 @@ public static class DirectoryPresets
 {
     public const string Disabled = "disabled", Inactive = "inactive", NeverLoggedOn = "never_logged_on", PasswordNeverExpires = "password_never_expires", PasswordNotRequired = "password_not_required",
         NoPreauth = "no_preauth", Kerberoastable = "kerberoastable", UnconstrainedDelegation = "unconstrained_delegation", OldPassword = "old_password", AdminCount = "admin_count",
-        RecentlyCreated = "recently_created", Deleted = "deleted", Expired = "expired", Weak = "weak_encryption";
+        RecentlyCreated = "recently_created", Deleted = "deleted", Expired = "expired", Weak = "weak_encryption", DomainControllers = "domain_controllers";
 }
 
 public sealed record RoleAssignment { public string Id { get; init; } = ""; public string GroupSid { get; init; } = ""; public string GroupName { get; init; } = ""; public string Role { get; init; } = ""; public string Domains { get; init; } = ""; public string CreatedBy { get; init; } = ""; public DateTime CreatedAt { get; init; } }
@@ -155,8 +157,10 @@ public interface IPanelStore
     Task<IReadOnlyList<DirectoryRow>> DirectoryAsync(DirectoryQuery q, CancellationToken ct);
     Task<IReadOnlyList<DirectoryRow>> DirectoryBySidAsync(IReadOnlyCollection<string> sids, CancellationToken ct);
     Task<IReadOnlyList<DirectoryRow>> DirectoryByGuidAsync(IReadOnlyCollection<string> guids, CancellationToken ct);
+    /// <summary>Bezpośredni członkowie grup: z listy członków (także z innych domen i lasów) oraz ci, dla których to grupa podstawowa.</summary>
     Task<IReadOnlyList<DirectoryRow>> MembersAsync(IReadOnlyCollection<string> groupGuids, CancellationToken ct);
-    Task<IReadOnlyList<DirectoryRow>> ParentsAsync(string domain, IReadOnlyCollection<string> dns, CancellationToken ct);
+    /// <summary>Grupy, do których obiekty należą bezpośrednio: przez listę członków (także w innych domenach i lasach) i jako grupa podstawowa.</summary>
+    Task<IReadOnlyList<DirectoryRow>> ParentsAsync(IReadOnlyCollection<DirectoryRow> of, CancellationToken ct);
     Task<IReadOnlyList<DomainRow>> DomainsAsync(CancellationToken ct);
     Task<IReadOnlyList<AgentStatus>> AgentsAsync(CancellationToken ct);
     Task<IReadOnlyList<SourceRow>> SourcesAsync(CancellationToken ct);
@@ -172,8 +176,8 @@ public interface IPanelStore
 
     Task<IReadOnlyList<Alert>> AlertsAsync(IReadOnlyCollection<string> domains, string? status, DateTime? from, int limit, CancellationToken ct);
     Task<Alert?> AlertAsync(string id, CancellationToken ct);
-    /// <summary>Nowy alert albo dopisanie do istniejącego z tym samym kluczem. true = nowy.</summary>
-    Task<bool> RaiseAlertAsync(Alert a, CancellationToken ct);
+    /// <summary>Nowy alert albo dopisanie do istniejącego z tym samym kluczem. true = nowy. reopen: nowsze zdarzenia otwierają alert już zamknięty.</summary>
+    Task<bool> RaiseAlertAsync(Alert a, CancellationToken ct, bool reopen = true);
     Task UpdateAlertAsync(string id, string status, string? assignedTo, AlertNote note, CancellationToken ct);
     Task<IReadOnlyList<AlertNote>> AlertNotesAsync(string alertId, CancellationToken ct);
 

@@ -19,4 +19,10 @@ public static class Json
         using (var gz = new GZipStream(ms, CompressionLevel.Fastest)) JsonSerializer.Serialize(gz, value, Options);
         return ms.ToArray();
     }
+
+    public static T? Unpack<T>(byte[] data)
+    {
+        using var gz = new GZipStream(new MemoryStream(data), CompressionMode.Decompress);
+        return JsonSerializer.Deserialize<T>(gz, Options);
+    }
 }

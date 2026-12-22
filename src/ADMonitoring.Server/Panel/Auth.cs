@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
@@ -33,20 +32,21 @@ public static class Auth
             c.Events.OnRedirectToAccessDenied = x => { x.Response.StatusCode = 403; return Task.CompletedTask; };
             c.Events.OnValidatePrincipal = async x =>
             {
-                // przy każdym żądaniu: limit czasu sesji i aktualne prawa (z krótkim buforem)
+                // przy każdym żądaniu: wylogowanie, limit czasu sesji i aktualne prawa (z krótkim buforem)
                 var start = DateTime.Parse(x.Principal!.FindFirstValue("start")!, null, System.Globalization.DateTimeStyles.RoundtripKind);
-                var access = DateTime.UtcNow - start > TimeSpan.FromHours(o.SessionHours) ? null
+                var ended = x.Principal!.FindFirstValue("session") is not { } id || x.HttpContext.RequestServices.GetRequiredService<EndedSessions>().Contains(id);
+                var access = ended || DateTime.UtcNow - start > TimeSpan.FromHours(o.SessionHours) ? null
                     : await x.HttpContext.RequestServices.GetRequiredService<AccessService>().ForSidAsync(x.Principal!.FindFirstValue("sid")!, x.HttpContext.RequestAborted);
                 if (access is null) { x.RejectPrincipal(); await x.HttpContext.SignOutAsync(Cookie); return; }
                 x.HttpContext.Items[Item] = access;
             };
         }).AddNegotiate();
         s.AddAuthorizationBuilder().SetFallbackPolicy(null);
-        s.AddSingleton<LoginThrottle>();
+        s.AddSingleton<LoginThrottle>(); s.AddSingleton(new EndedSessions(o.KeysDir, TimeSpan.FromHours(o.SessionHours)));
     }
 
     public static UserAccess Access(this HttpContext c) => (UserAccess)c.Items[Item]!;
-    public static string? Ip(this HttpContext c) => c.Connection.RemoteIpAddress?.MapToIPv4().ToString();
+    public static string? Ip(this HttpContext c) => c.Connection.RemoteIpAddress is { } a ? (a.IsIPv4MappedToIPv6 ? a.MapToIPv4() : a).ToString() : null;
 
     public static void MapAuth(this WebApplication app)
     {
@@ -67,15 +67,16 @@ public static class Auth
         {
             var user = (q.User ?? "").Trim(); var ip = http.Ip() ?? "?";
             if (user.Length is 0 or > 256 || string.IsNullOrEmpty(q.Password) || q.Password.Length > 256) return http.Error(400, new("Podaj nazwę i hasło.", "Enter user name and password."));
-            if (!throttle.Allowed(user, ip)) { await store.AuditAsync(null, user, ip, "login_throttled", "zbyt wiele prób", default); return http.Error(429, new("Zbyt wiele nieudanych prób. Spróbuj za 15 minut.", "Too many failed attempts. Try again in 15 minutes."));  }
+            if (!throttle.TryBegin(user, ip)) { await store.AuditAsync(null, user, ip, "login_throttled", "zbyt wiele prób", default); return http.Error(429, new("Zbyt wiele nieudanych prób. Spróbuj za 15 minut.", "Too many failed attempts. Try again in 15 minutes."));  }
             var sid = OperatingSystem.IsWindows() ? await Task.Run(() => PasswordLogon.Validate(user, q.Password, o)) : null;
-            if (sid is null) { throttle.Failed(user, ip); await store.AuditAsync(null, user, ip, "login_failed", "formularz: błędna nazwa lub hasło", default); return http.Error(401, new("Błędna nazwa użytkownika lub hasło.", "Wrong user name or password.")); }
-            throttle.Succeeded(user);
+            if (sid is null) { await store.AuditAsync(null, user, ip, "login_failed", "formularz: błędna nazwa lub hasło", default); return http.Error(401, new("Błędna nazwa użytkownika lub hasło.", "Wrong user name or password.")); }
+            throttle.Succeeded(user, ip);
             return await SignIn(http, access, store, sid, user, "formularz");
         });
 
-        app.MapPost("/api/auth/logout", async (HttpContext http, IPanelStore store) =>
+        app.MapPost("/api/auth/logout", async (HttpContext http, IPanelStore store, EndedSessions ended) =>
         {
+            if (http.User.FindFirstValue("session") is { } id) ended.Add(id);
             if (http.Items[Item] is UserAccess a) await store.AuditAsync(a.Sid, a.Name, http.Ip(), "logout", "", default);
             await http.SignOutAsync(Cookie); return Results.NoContent();
         });
@@ -85,7 +86,7 @@ public static class Auth
     {
         var a = await access.ForSidAsync(sid, default);
         if (a is null) { await store.AuditAsync(sid, name, http.Ip(), "login_denied", $"{method}: brak dostępu (grupa lub konto wyłączone)", default); return http.Error(403, new("To konto nie ma dostępu do panelu.", "This account has no access to the panel.")); }
-        var id = new ClaimsIdentity([new("sid", sid), new(ClaimTypes.Name, a.Name), new("start", DateTime.UtcNow.ToString("o"))], Cookie);
+        var id = new ClaimsIdentity([new("sid", sid), new(ClaimTypes.Name, a.Name), new("start", DateTime.UtcNow.ToString("o")), new("session", Guid.NewGuid().ToString("N"))], Cookie);
         await http.SignInAsync(Cookie, new ClaimsPrincipal(id));
         await store.AuditAsync(sid, a.Name, http.Ip(), "login", method, default);
         return Results.Ok(new { a.Name });
@@ -96,13 +97,48 @@ public static class Auth
 public sealed class LoginThrottle
 {
     private static readonly TimeSpan Window = TimeSpan.FromMinutes(15);
-    private readonly ConcurrentDictionary<string, Queue<DateTime>> _f = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Queue<DateTime>> _f = new(StringComparer.OrdinalIgnoreCase);
     private static string Norm(string u) { var b = u.IndexOf('\\'); if (b >= 0) u = u[(b + 1)..]; var a = u.IndexOf('@'); return "u:" + (a > 0 ? u[..a] : u); }
-    private int Count(string k) { if (!_f.TryGetValue(k, out var q)) return 0; lock (q) { while (q.Count > 0 && q.Peek() < DateTime.UtcNow - Window) q.Dequeue(); return q.Count; } }
-    private void Add(string k) { var q = _f.GetOrAdd(k, _ => new()); lock (q) q.Enqueue(DateTime.UtcNow); }
-    public bool Allowed(string user, string ip) => Count(Norm(user)) < 5 && Count("i:" + ip) < 20;
-    public void Failed(string user, string ip) { Add(Norm(user)); Add("i:" + ip); if (_f.Count > 10_000) foreach (var k in _f.Keys) if (Count(k) == 0) _f.TryRemove(k, out _); }
-    public void Succeeded(string user) => _f.TryRemove(Norm(user), out _);
+    private readonly Lock _gate = new();
+    private int Count(string k, DateTime now) { if (!_f.TryGetValue(k, out var q)) return 0; while (q.Count > 0 && q.Peek() < now - Window) q.Dequeue(); if (q.Count == 0) _f.Remove(k); return q.Count; }
+    private void Add(string k, DateTime now) { if (!_f.TryGetValue(k, out var q)) _f[k] = q = new(); q.Enqueue(now); }
+
+    /// <summary>Liczy próbę od razu, przed sprawdzeniem hasła: inaczej wiele równoległych żądań przeszłoby, zanim policzy się pierwszy błąd.</summary>
+    public bool TryBegin(string user, string ip)
+    {
+        lock (_gate)
+        {
+            var now = DateTime.UtcNow; if (_f.Count > 10_000) foreach (var k in _f.Keys.ToList()) Count(k, now);
+            if (Count(Norm(user), now) >= 5 || Count("i:" + ip, now) >= 20) return false;
+            Add(Norm(user), now); Add("i:" + ip, now); return true;
+        }
+    }
+    /// <summary>Hasło było dobre: konto zaczyna od zera, a adres odzyskuje tę jedną próbę.</summary>
+    public void Succeeded(string user, string ip) { lock (_gate) { _f.Remove(Norm(user)); if (_f.TryGetValue("i:" + ip, out var q) && q.Count > 0) q.Dequeue(); } }
+}
+
+/// <summary>
+/// Sesje zakończone przyciskiem „Wyloguj”. Samo skasowanie ciasteczka w przeglądarce nie unieważnia jego kopii.
+/// Lista leży obok kluczy ciasteczek, więc przetrwa restart; wpis znika, gdy sesja i tak by wygasła.
+/// </summary>
+public sealed class EndedSessions
+{
+    private readonly string _file; private readonly TimeSpan _life; private readonly Lock _gate = new(); private readonly Dictionary<string, DateTime> _ended = [];
+    public EndedSessions(string dir, TimeSpan life)
+    {
+        _file = Path.Combine(dir, "ended-sessions.txt"); _life = life;
+        if (File.Exists(_file)) foreach (var l in File.ReadLines(_file)) if (l.Split(' ') is [var id, var t] && long.TryParse(t, out var ticks)) _ended[id] = new(ticks, DateTimeKind.Utc);
+    }
+    public bool Contains(string id) { lock (_gate) return _ended.ContainsKey(id); }
+    public void Add(string id)
+    {
+        lock (_gate)
+        {
+            var now = DateTime.UtcNow; foreach (var k in _ended.Where(x => x.Value < now).Select(x => x.Key).ToList()) _ended.Remove(k);
+            _ended[id] = now + _life;
+            File.WriteAllLines(_file + ".tmp", _ended.Select(x => $"{x.Key} {x.Value.Ticks}")); File.Move(_file + ".tmp", _file, true);
+        }
+    }
 }
 
 [SupportedOSPlatform("windows")]

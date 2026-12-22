@@ -65,8 +65,10 @@ public static partial class DirectoryConfigApi
                         using var cert = Cert(target[0].Certificate!); using var rsa = cert.GetRSAPublicKey() ?? throw new InvalidOperationException("certyfikat agenta bez klucza RSA");
                         dom = dom with { PasswordCipher = Convert.ToBase64String(rsa.Encrypt(Encoding.UTF8.GetBytes(d.Password), RSAEncryptionPadding.OaepSHA256)), PasswordThumbprint = cert.Thumbprint };
                     }
-                    else if (old.GetValueOrDefault(d.Name) is { PasswordCipher: not null } o && string.Equals(o.User, dom.User, StringComparison.OrdinalIgnoreCase)) dom = dom with { PasswordCipher = o.PasswordCipher, PasswordThumbprint = o.PasswordThumbprint };
-                    else return http.Error(400, new($"{d.Name}: podaj hasło.", $"{d.Name}: enter the password."));
+                    else if (old.GetValueOrDefault(d.Name) is { PasswordCipher: not null } o && string.Equals(o.User, dom.User, StringComparison.OrdinalIgnoreCase)
+                        // inny kontroler albo słabszy transport: zapisane hasło poszłoby gdzie indziej, więc trzeba je podać jeszcze raz
+                        && string.Equals(o.Server, dom.Server, StringComparison.OrdinalIgnoreCase) && o.Transport == dom.Transport) dom = dom with { PasswordCipher = o.PasswordCipher, PasswordThumbprint = o.PasswordThumbprint };
+                    else return http.Error(400, new($"{d.Name}: podaj hasło (także po zmianie konta, kontrolera lub transportu).", $"{d.Name}: enter the password (also after changing the account, controller or transport)."));
                 }
                 list.Add(dom);
             }

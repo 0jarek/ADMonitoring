@@ -27,7 +27,7 @@ public static class DirectoryApi
             var known = sid is null ? [] : await store.NamesOfSidAsync(sid, mine, ct);
             if (o is null && known.Count == 0 && (sid is null || WellKnownSids.Name(sid) is null)) return Results.NotFound();
             var groups = o is null ? [] : await Parents(store, o, ct);
-            var members = o?.Type == DirectoryTypes.Group ? await store.MembersAsync([o.Guid], ct) : [];
+            DirectoryRow[] members = o?.Type == DirectoryTypes.Group ? [.. (await store.MembersAsync([o.Guid], ct)).Select(m => Visible(m, mine))] : [];
             return Results.Ok(new { Object = o, Sid = sid, WellKnown = sid is null ? null : WellKnownSids.Name(sid, http.En()), Names = known, Groups = groups, Members = members, Risks = o is null ? [] : Risks(o, groups), Privileged = groups.Any(x => x.Privileged) || WellKnownSids.IsPrivilegedGroup(sid, o?.SamName) });
         });
 
@@ -49,7 +49,7 @@ public static class DirectoryApi
                             if (!seen.Add(m.Guid)) continue;
                             var path = via.Length == 0 ? "" : via;
                             if (m.Type == DirectoryTypes.Group) next.Add((m, path.Length == 0 ? m.SamName ?? m.Name : $"{path} → {m.SamName ?? m.Name}"));
-                            else result.Add(new { Group = top.SamName ?? top.Name, GroupSid = top.Sid, GroupGuid = top.Guid, top.Domain, Member = m, Via = path });
+                            else result.Add(new { Group = top.SamName ?? top.Name, GroupSid = top.Sid, GroupGuid = top.Guid, top.Domain, Member = Visible(m, mine), Via = path });
                         }
                     level = next;
                 }
@@ -74,6 +74,9 @@ public static class DirectoryApi
             q.Trim().Length < 2 ? Results.Ok(Array.Empty<object>()) : Results.Ok(await store.DirectoryAsync(new() { Domains = http.Access().Domains(1), Text = q, IncludeDeleted = true, Limit = 12 }, ct)));
     }
 
+    /// <summary>Członek z domeny, do której użytkownik nie ma prawa: widać, kto jest w grupie, ale bez szczegółów konta.</summary>
+    private static DirectoryRow Visible(DirectoryRow m, IReadOnlyCollection<string> mine) => mine.Contains(m.Domain, StringComparer.OrdinalIgnoreCase) ? m : m with { Data = "{}", Upn = null };
+
     private static int LinkOptions(string link, string id)
     {
         var i = link.IndexOf(id, StringComparison.OrdinalIgnoreCase); var semi = link.IndexOf(';', i); var end = link.IndexOf(']', i);
@@ -82,13 +85,12 @@ public static class DirectoryApi
 
     private static async Task<List<Membership>> Parents(IPanelStore store, DirectoryRow o, CancellationToken ct)
     {
-        var r = new List<Membership>(); var seen = new HashSet<string>(); var level = (await store.ParentsAsync(o.Domain, [o.Dn], ct)).ToList();
-        if (o.PrimaryGroupSid is not null) level.AddRange(await store.DirectoryBySidAsync([o.PrimaryGroupSid], ct));
+        var r = new List<Membership>(); var seen = new HashSet<string>(); var level = (await store.ParentsAsync([o], ct)).ToList();
         for (var depth = 0; level.Count > 0 && depth < 15; depth++)
         {
             var add = level.Where(x => seen.Add(x.Guid)).ToList();
             r.AddRange(add.Select(x => new Membership(x.Guid, x.SamName ?? x.Name, x.Sid, x.Domain, WellKnownSids.IsPrivilegedGroup(x.Sid, x.SamName), depth == 0)));
-            level = [.. await store.ParentsAsync(o.Domain, [.. add.Select(x => x.Dn)], ct)];
+            level = [.. await store.ParentsAsync(add, ct)];
         }
         return r;
     }

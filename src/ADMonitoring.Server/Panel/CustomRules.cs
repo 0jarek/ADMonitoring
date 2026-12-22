@@ -56,6 +56,8 @@ public sealed record CustomRule
 public static class CustomRules
 {
     public const string Prefix = "custom_rule.";
+    /// <summary>Największy próg, jaki silnik potrafi policzyć (tyle eventów trzyma na jedną grupę).</summary>
+    public const int MaxThreshold = 20_000;
     public static readonly string[] Severities = ["critical", "high", "medium", "low"];
     public static readonly string[] GroupBys = ["actor", "target", "member", "source", "computer", "object", "domain"];
     public static readonly string[] Ops = ["eq", "ne", "like", "notlike", "contains", "notcontains", "regex"];
@@ -63,13 +65,25 @@ public static class CustomRules
 
     public static async Task<List<CustomRule>> AllAsync(IPanelStore store, CancellationToken ct) => Parse(await store.SettingsAsync(ct));
     public static List<CustomRule> Parse(IEnumerable<Setting> settings) =>
-        [.. settings.Where(s => s.Key.StartsWith(Prefix, StringComparison.Ordinal)).Select(s => JsonSerializer.Deserialize<CustomRule>(s.Value, Json.Options)).OfType<CustomRule>().OrderBy(r => r.Name, StringComparer.CurrentCultureIgnoreCase)];
+        [.. settings.Where(s => s.Key.StartsWith(Prefix, StringComparison.Ordinal)).Select(One).OfType<CustomRule>().OrderBy(r => r.Name, StringComparer.CurrentCultureIgnoreCase)];
+    /// <summary>Zepsuty wpis pomijamy: nie może zatrzymać pozostałych reguł.</summary>
+    private static CustomRule? One(Setting s) { try { return JsonSerializer.Deserialize<CustomRule>(s.Value, Json.Options); } catch (JsonException) { return null; } }
+
+    /// <summary>JSON z null w miejscu tekstu albo listy przechodzi przez deserializację mimo typów, które na to nie pozwalają.</summary>
+    private static bool HasNulls(CustomRule r)
+    {
+        static bool Arr<T>(T[]? a) => a is null || a.Any(x => x is null);
+        static bool Sub(SubjectFilter? s) => s is not null && (Arr(s.Is) || Arr(s.IsNot) || Arr(s.InOus) || Arr(s.InGroups) || s.InGroups.Any(g => g.Sid is null || g.Name is null));
+        return r.Id is null || r.Description is null || Arr(r.Domains) || r.Match is not { } m || m.EventIds is null || Arr(m.Categories) || Arr(m.Actions) || Arr(m.Computers) || Arr(m.Attributes) || Arr(m.Fields)
+            || m.Fields.Any(f => f.Field is null || f.Op is null || f.Value is null) || Sub(m.Actor) || Sub(m.Target) || Sub(m.Member) || r.Threshold is { GroupBy: null };
+    }
     public static bool IsCustom(string id) => id.StartsWith("c-", StringComparison.Ordinal);
 
     /// <summary>Błąd w obu językach albo null.</summary>
     public static Txt? Validate(CustomRule r)
     {
         if (string.IsNullOrWhiteSpace(r.Name) || r.Name.Length > 120) return new("Podaj nazwę (do 120 znaków).", "Enter a name (up to 120 characters).");
+        if (HasNulls(r)) return new("Reguła ma puste (null) pole.", "The rule has an empty (null) field.");
         if (!Severities.Contains(r.Severity)) return new("Nieznana ważność.", "Unknown severity.");
         var m = r.Match;
         if (m.EventIds.Length == 0 && m.Categories.Length == 0 && m.Actions.Length == 0 && m.Attributes.Length == 0)
@@ -78,8 +92,8 @@ public static class CustomRules
         foreach (var f in m.Fields.Where(f => f.Op == "regex")) try { _ = new Regex(f.Value, RegexOptions.None, TimeSpan.FromMilliseconds(50)); } catch (ArgumentException) { return new($"Błędne wyrażenie regularne: {f.Value}", $"Invalid regular expression: {f.Value}"); }
         foreach (var ou in new[] { m.Actor, m.Target, m.Member }.Where(s => s is not null).SelectMany(s => s!.InOus))
             if (!Regex.IsMatch(ou, @"^(?:(?:OU|CN|DC)=[^,]+,)*DC=[^,]+$", RegexOptions.IgnoreCase)) return new($"To nie jest DN: {ou}. Przykład: OU=Grupy,DC=firma,DC=pl", $"Not a DN: {ou}. Example: OU=Groups,DC=company,DC=com");
-        if (r.Threshold is { } t && (t.Count is < 1 or > 100_000 || t.Minutes is < 1 or > 1440 || !GroupBys.Contains(t.GroupBy) || t.Distinct is not null && !GroupBys.Contains(t.Distinct)))
-            return new("Próg 1-100000, okno 1-1440 minut.", "Threshold 1-100000, window 1-1440 minutes.");
+        if (r.Threshold is { } t && (t.Count is < 1 or > MaxThreshold || t.Minutes is < 1 or > 1440 || !GroupBys.Contains(t.GroupBy) || t.Distinct is not null && !GroupBys.Contains(t.Distinct)))
+            return new("Próg 1-20000, okno 1-1440 minut.", "Threshold 1-20000, window 1-1440 minutes.");
         return null;
     }
 
@@ -196,8 +210,20 @@ public static class RuleMatcher
 
     private static bool SafeRegex(string v, string p) { try { return Regex.IsMatch(v, p, RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(50)); } catch (Exception ex) when (ex is ArgumentException or RegexMatchTimeoutException) { return false; } }
     /// <summary>Porównanie bez wielkości liter, * zastępuje dowolny ciąg.</summary>
-    public static bool Like(string v, string pattern) =>
-        pattern.Contains('*') ? Regex.IsMatch(v, "^" + string.Join(".*", pattern.Split('*').Select(Regex.Escape)) + "$", RegexOptions.IgnoreCase | RegexOptions.Singleline) : v.Equals(pattern, StringComparison.OrdinalIgnoreCase);
+    public static bool Like(string v, string pattern)
+    {
+        // bez wyrażeń regularnych: wzorzec z kilkoma gwiazdkami na długiej wartości potrafił liczyć się godzinami
+        const StringComparison ci = StringComparison.OrdinalIgnoreCase; var parts = pattern.Split('*');
+        if (parts.Length == 1) return v.Equals(pattern, ci);
+        if (v.Length < parts[0].Length + parts[^1].Length || !v.StartsWith(parts[0], ci) || !v.EndsWith(parts[^1], ci)) return false;
+        var at = parts[0].Length; var end = v.Length - parts[^1].Length;
+        foreach (var p in parts[1..^1])
+        {
+            var i = v.IndexOf(p, at, end - at, ci); if (i < 0) return false;
+            at = i + p.Length;
+        }
+        return true;
+    }
     public static string? Rdn(string? dn) => dn is null ? null : dn.Split(',')[0] is var r && r.IndexOf('=') is > 0 and var i ? r[(i + 1)..] : dn;
 
     /// <summary>Klucz grupowania progu. Cel z eventu 47xx (SID) i ten sam obiekt z 5136 (DN) dają jeden klucz, gdy katalog zna DN.</summary>

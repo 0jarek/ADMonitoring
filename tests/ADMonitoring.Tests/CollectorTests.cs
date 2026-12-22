@@ -23,7 +23,8 @@ public sealed class CollectorTests : IDisposable
         public IEnumerable<LogEntry> ReadLive(long after)
         {
             var n = 0;
-            foreach (var i in Live.Where(i => i > after).ToList()) { if (++n > FailAfter) throw new IOException("EventLog padł"); yield return E(i); }
+            // jak Windows: gdy numeru z zakładki nie ma w dzienniku, odczyt zaczyna się od najstarszego
+            foreach (var i in Live.Where(i => i > after || !Live.Contains(after)).ToList()) { if (++n > FailAfter) throw new IOException("EventLog padł"); yield return E(i); }
         }
         public long? NewestLiveId() => Live.Count == 0 ? null : Live[^1];
         public IReadOnlyList<string> Archives() => [.. Arch.Select(a => a.Name)];
@@ -35,6 +36,14 @@ public sealed class CollectorTests : IDisposable
     private readonly FakeLog _log = new();
     private Spool NewSpool(long max = long.MaxValue) => new(_dir, max);
     private Collector New(Spool s) => new(_log, s, Options.Create(new AgentOptions { ServerUrl = new("https://x/"), BatchSize = 7 }), NullLogger<Collector>.Instance);
+    [Fact]
+    public void Recreated_log_with_lower_numbers_is_read_from_the_start()
+    {
+        _log.Add(100); var c = New(NewSpool()); Drain(c); Assert.Equal(100, c.State.Position);
+        _log.Live = [.. Enumerable.Range(1, 30).Select(i => (long)i)]; Drain(c);
+        Assert.Equal(30, c.State.Position); Assert.Equal(130, Queued().Count); Assert.Equal(0, c.State.Missing);
+    }
+
     private static void Drain(Collector c) { for (var i = 0; i < 50 && c.RunOnce(default); i++) { } }
 
     private List<long> Queued()

@@ -34,7 +34,7 @@ Na żywo w środowisku testowym, 2026-12-11 (PostgreSQL 18, serwer WEC i serwer 
 | Serwer aplikacji wyłączony na 15 minut, w tym czasie restart agenta | eventy czekały w kolejce na dysku, po powrocie zapisane w kilka sekund, bez strat i dubli |
 | Restart całego serwera WEC | agent wznowił pracę, kolejka pusta, brakujących 0 |
 | SSO z Windows i z Edge | Kerberos wpuszcza, konto bez grupy dostaje 403, NTLM odrzucony |
-| Zmiana retencji | własnego wniosku nie da się zatwierdzić; po zatwierdzeniu przez drugą osobę wykonana i zapisana w dzienniku |
+| Zmiana retencji | własnego wniosku nie da się zatwierdzić; po zatwierdzeniu przez drugą osobę wykonana i zapisana w dzienniku (od wersji po audycie 1.5.0 dopiero po 24 godzinach) |
 | Rola tylko dla jednej domeny | operator z rolą w jednej domenie obsłuży alert i wyeksportuje CSV, w innej domenie dostaje 403 |
 
 Testy automatyczne: 82, w tym ten sam zestaw dla PostgreSQL 18 i SQL Server 2022.

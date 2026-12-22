@@ -26,6 +26,7 @@ public sealed class SqlServerStoreTests : StoreContract
             await Run(new SqlConnectionStringBuilder(cs) { InitialCatalog = n }.ConnectionString, "CREATE ROLE admon_ingest; CREATE ROLE admon_panel; CREATE USER u_owner FOR LOGIN admon_owner; CREATE USER u_panel FOR LOGIN admon_panel; ALTER ROLE db_owner ADD MEMBER u_owner; ALTER ROLE admon_panel ADD MEMBER u_panel" + (n == name ? "; CREATE USER u_ingest FOR LOGIN admon_ingest; ALTER ROLE admon_ingest ADD MEMBER u_ingest" : ""));
         }
         foreach (var r in new[] { "owner", "ingest", "panel" }) _db[r] = Db(r);
+        _db["archive"] = Db("owner", "_arc");
         var m = new SqlServerMaintenanceStore(_db["owner"], Db("owner", "_arc")); await m.InitializeAsync(fourEyes, new(12, 24), default);
         return new(new SqlServerIngestStore(_db["ingest"]), SqlServerDialect.CreatePanelStore(_db["panel"], Db("panel", "_arc")), m);
     }

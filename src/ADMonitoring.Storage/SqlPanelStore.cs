@@ -90,6 +90,12 @@ public sealed class SqlPanelStore(DbDataSource main, DbDataSource? archive, ISql
         if (q.Statuses.Length > 0) And(d.In("status", "@statuses"), "statuses", d.List(q.Statuses));
         if (q.LogonTypes.Length > 0) And(d.In("logon_type", "@logonTypes"), "logonTypes", d.List(q.LogonTypes));
         if (q.ExcludeMachineActors) w.Append(" AND (actor_name IS NULL OR actor_name NOT LIKE '%$')").Append(" AND (actor_sid IS NULL OR actor_sid NOT IN ('S-1-5-18','S-1-5-19','S-1-5-20'))");
+        if (q.DataField is { } df)
+        {
+            // jsonb oddaje tekst ze spacją po dwukropku, SQL Server trzyma go tak, jak zapisano
+            And($"(CAST(data AS {TextType}) LIKE @dataField ESCAPE '!' OR CAST(data AS {TextType}) LIKE @dataField2 ESCAPE '!')", "dataField", $"%\"{Like(df.Key)}\":\"{Like(df.Value)}\"%");
+            p.Add("dataField2", $"%\"{Like(df.Key)}\": \"{Like(df.Value)}\"%");
+        }
         if (!string.IsNullOrWhiteSpace(q.Text))
         {
             string[] cols = ["actor_name", "target_name", "member_name", "object_dn", "attribute", "attribute_value", "source_ip", "source_host", "computer", "actor_sid", "target_sid", "member_sid"];
@@ -203,6 +209,8 @@ public sealed class SqlPanelStore(DbDataSource main, DbDataSource? archive, ISql
             DirectoryPresets.AdminCount => " AND admin_count = @yes",
             DirectoryPresets.RecentlyCreated => " AND created_at >= @cut",
             DirectoryPresets.Deleted => " AND deleted_at IS NOT NULL",
+            // SERVER_TRUST_ACCOUNT albo PARTIAL_SECRETS_ACCOUNT (kontroler tylko do odczytu)
+            DirectoryPresets.DomainControllers => " AND type = 'computer' AND ((uac & 8192) <> 0 OR (uac & 67108864) <> 0)",
             DirectoryPresets.Expired => " AND expires_at < @now",
             _ => throw new ArgumentException($"nieznany raport: {q.Preset}"),
         });
@@ -216,11 +224,30 @@ public sealed class SqlPanelStore(DbDataSource main, DbDataSource? archive, ISql
     public Task<IReadOnlyList<DirectoryRow>> DirectoryBySidAsync(IReadOnlyCollection<string> sids, CancellationToken ct) => DirIn("sid", sids, ct);
     public Task<IReadOnlyList<DirectoryRow>> DirectoryByGuidAsync(IReadOnlyCollection<string> guids, CancellationToken ct) => DirIn("guid", guids, ct);
 
-    public Task<IReadOnlyList<DirectoryRow>> MembersAsync(IReadOnlyCollection<string> groupGuids, CancellationToken ct) => groupGuids.Count == 0 ? Task.FromResult<IReadOnlyList<DirectoryRow>>([]) : Q<DirectoryRow>(
-        $"SELECT DISTINCT {string.Join(", ", DirColumns.Split(", ").Select(c => c == "data" ? $"CAST(o.data AS {TextType}) AS data" : "o." + c))} FROM directory_members m JOIN directory_objects o ON o.domain = m.domain AND lower(o.dn) = lower(m.member_dn) AND o.deleted_at IS NULL WHERE {d.In("m.group_guid", "@groupGuids")}", new { groupGuids = d.List(groupGuids) }, ct);
+    // Członek z innego lasu to w grupie obiekt CN=<SID>,CN=ForeignSecurityPrincipals,...; z innej domeny tego samego lasu: zwykły DN
+    private const string Foreign = "member_dn LIKE 'CN=S-1-%'";
+    private sealed record ForeignMember(string GroupGuid, string MemberDn) { public string Sid => MemberDn.Split(',')[0][3..]; }
 
-    public Task<IReadOnlyList<DirectoryRow>> ParentsAsync(string domain, IReadOnlyCollection<string> dns, CancellationToken ct) => dns.Count == 0 ? Task.FromResult<IReadOnlyList<DirectoryRow>>([]) : Q<DirectoryRow>(
-        $"SELECT {DirColumns} FROM directory_objects WHERE deleted_at IS NULL AND guid IN (SELECT group_guid FROM directory_members WHERE domain = @domain AND {d.In("lower(member_dn)", "@dns")})", new { domain, dns = d.List(dns.Select(x => x.ToLowerInvariant()).ToArray()) }, ct);
+    public async Task<IReadOnlyList<DirectoryRow>> MembersAsync(IReadOnlyCollection<string> groupGuids, CancellationToken ct)
+    {
+        if (groupGuids.Count == 0) return [];
+        var p = new { groupGuids = d.List(groupGuids) }; var inGroups = d.In("group_guid", "@groupGuids");
+        var rows = new List<DirectoryRow>(await Q<DirectoryRow>($"SELECT {DirColumns} FROM directory_objects WHERE deleted_at IS NULL AND lower(dn) IN (SELECT lower(member_dn) FROM directory_members WHERE {inGroups})", p, ct));
+        rows.AddRange(await Q<DirectoryRow>($"SELECT {DirColumns} FROM directory_objects WHERE deleted_at IS NULL AND primary_group_sid IN (SELECT sid FROM directory_objects WHERE {d.In("guid", "@groupGuids")})", p, ct));
+        var foreign = await Q<ForeignMember>($"SELECT group_guid, member_dn FROM directory_members WHERE {inGroups} AND {Foreign}", p, ct);
+        rows.AddRange((await DirectoryBySidAsync([.. foreign.Select(f => f.Sid).Distinct()], ct)).Where(x => x.DeletedAt is null));
+        return [.. rows.DistinctBy(r => r.Guid)];
+    }
+
+    public async Task<IReadOnlyList<DirectoryRow>> ParentsAsync(IReadOnlyCollection<DirectoryRow> of, CancellationToken ct)
+    {
+        if (of.Count == 0) return [];
+        var sids = of.Select(o => o.Sid).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var rows = new List<DirectoryRow>(await Q<DirectoryRow>($"SELECT {DirColumns} FROM directory_objects WHERE deleted_at IS NULL AND guid IN (SELECT group_guid FROM directory_members WHERE {d.In("lower(member_dn)", "@dns")})", new { dns = d.List(of.Select(x => x.Dn.ToLowerInvariant()).ToArray()) }, ct));
+        rows.AddRange(await DirectoryBySidAsync([.. of.Select(o => o.PrimaryGroupSid).OfType<string>().Distinct()], ct));
+        rows.AddRange(await DirectoryByGuidAsync([.. (await Q<ForeignMember>($"SELECT group_guid, member_dn FROM directory_members WHERE {Foreign}", null, ct)).Where(f => sids.Contains(f.Sid)).Select(f => f.GroupGuid).Distinct()], ct));
+        return [.. rows.Where(r => r.DeletedAt is null).DistinctBy(r => r.Guid)];
+    }
 
     public Task<IReadOnlyList<DomainRow>> DomainsAsync(CancellationToken ct) => Q<DomainRow>("SELECT domain, netbios, sid, synced_at, object_count, data FROM directory_domains ORDER BY domain", null, ct);
     public Task<IReadOnlyList<AgentStatus>> AgentsAsync(CancellationToken ct) => Q<AgentStatus>("SELECT * FROM agent_status ORDER BY agent", null, ct);
@@ -246,10 +273,22 @@ public sealed class SqlPanelStore(DbDataSource main, DbDataSource? archive, ISql
         Q<Alert>($"SELECT * FROM alerts WHERE {d.In("domain", "@domains")}{(status is null ? "" : " AND status = @status")}{(from is null ? "" : " AND last_event >= @from")} ORDER BY last_event DESC{Page}", new { domains = d.List(domains), status, from = from?.ToUniversalTime(), offset = 0, limit }, ct);
     public async Task<Alert?> AlertAsync(string id, CancellationToken ct) => (await Q<Alert>("SELECT * FROM alerts WHERE id = @id", new { id }, ct)).FirstOrDefault();
 
-    public async Task<bool> RaiseAlertAsync(Alert a, CancellationToken ct)
+    private sealed record AlertState { public string Id { get; init; } = ""; public string Status { get; init; } = ""; public DateTime LastEvent { get; init; } }
+
+    public async Task<bool> RaiseAlertAsync(Alert a, CancellationToken ct, bool reopen = true)
     {
         const string upd = "UPDATE alerts SET last_event = CASE WHEN last_event < @LastEvent THEN @LastEvent ELSE last_event END, event_count = CASE WHEN event_count < @EventCount THEN @EventCount ELSE event_count END, title = @Title, details = @Details, title_en = @TitleEn, details_en = @DetailsEn, updated_at = @UpdatedAt WHERE dedupe_key = @DedupeKey AND (event_count < @EventCount OR last_event < @LastEvent)";
-        if ((await Q<int>("SELECT count(*) FROM alerts WHERE dedupe_key = @DedupeKey", a, ct))[0] > 0) { await X(upd, a, ct); return false; }
+        if ((await Q<AlertState>("SELECT id, status, last_event FROM alerts WHERE dedupe_key = @DedupeKey", a, ct)).FirstOrDefault() is { } old)
+        {
+            await X(upd, a, ct);
+            // atak trwa dalej po zamknięciu alertu: bez tego nikt by się o tym nie dowiedział; oznaczonych jako fałszywe nie ruszamy
+            if (reopen && old.Status == "closed" && old.LastEvent < a.LastEvent)
+            {
+                await X("UPDATE alerts SET status = 'open' WHERE id = @Id AND status = 'closed'", old, ct);
+                await X("INSERT INTO alert_notes (id, alert_id, author, status, note, created_at) VALUES (@id, @alert, 'ADMonitoring', 'open', @note, @now)", new { id = Guid.NewGuid().ToString("N"), alert = old.Id, note = "Nowe zdarzenia po zamknięciu alertu. / New events after the alert was closed.", now = a.UpdatedAt }, ct);
+            }
+            return false;
+        }
         await X("INSERT INTO alerts (id, dedupe_key, \"rule\", severity, domain, title, details, title_en, details_en, subject_sid, subject_name, first_event, last_event, event_count, query, status, assigned_to, created_at, updated_at) VALUES (@Id, @DedupeKey, @Rule, @Severity, @Domain, @Title, @Details, @TitleEn, @DetailsEn, @SubjectSid, @SubjectName, @FirstEvent, @LastEvent, @EventCount, @Query, @Status, @AssignedTo, @CreatedAt, @UpdatedAt)", a, ct);
         return true;
     }

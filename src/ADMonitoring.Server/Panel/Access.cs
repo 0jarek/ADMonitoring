@@ -67,6 +67,7 @@ public sealed class AccessService(AdLookup ad, IPanelStore store, AccessOptions 
 /// <summary>Domeny znane systemowi: z synchronizacji katalogu oraz z listy w konfiguracji.</summary>
 public sealed class MonitoredDomains(IPanelStore store, IConfiguration config)
 {
+    /// <summary>Także domeny komputerów, które już przysyłają eventy: bez synchronizacji katalogu panel byłby pusty mimo danych w bazie.</summary>
     public async Task<IReadOnlyCollection<string>> AllAsync(CancellationToken ct) =>
-        [.. (await store.DomainsAsync(ct)).Select(d => d.Domain).Concat(config.GetSection("Panel:Domains").Get<string[]>() ?? []).Distinct(StringComparer.OrdinalIgnoreCase).Order()];
+        [.. (await store.DomainsAsync(ct)).Select(d => d.Domain).Concat((await store.SourcesAsync(ct)).Select(s => s.Computer).Concat((await store.AgentsAsync(ct)).Select(a => a.Agent)).Where(h => h.IndexOf('.') is > 0 and var i && i < h.Length - 1).Select(h => h[(h.IndexOf('.') + 1)..].ToLowerInvariant())).Concat(config.GetSection("Panel:Domains").Get<string[]>() ?? []).Distinct(StringComparer.OrdinalIgnoreCase).Order()];
 }

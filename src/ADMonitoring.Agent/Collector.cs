@@ -29,14 +29,14 @@ public sealed class Collector
     public bool RunOnce(CancellationToken ct)
     {
         if (_spool.IsFull) { _logger.LogWarning("Kolejka pełna, czytanie wstrzymane. Eventy czekają w dzienniku WEC."); return false; }
-        var any = false; var more = false;
+        var advanced = false; var more = false;
         try
         {
             foreach (var e in _log.ReadLive(_state.Position))
             {
                 ct.ThrowIfCancellationRequested();
-                any = true;
                 if (e.LocalId <= _state.Position) continue;
+                advanced = true;
                 if (e.LocalId != _state.Position + 1)
                 {
                     CatchUp(e.LocalId, ct);
@@ -46,7 +46,8 @@ public sealed class Collector
                 Process(e);
                 if (_state.Position % 50_000 == 0 && _spool.IsFull) break;
             }
-            if (!any && _log.NewestLiveId() is { } newest && newest < _state.Position)
+            // odtworzony dziennik zwraca eventy, ale z niższymi numerami: liczy się brak nowych, a nie pusty odczyt
+            if (!advanced && _log.NewestLiveId() is { } newest && newest < _state.Position)
             {
                 _logger.LogWarning("Dziennik zaczął numerację od nowa (najnowszy {Newest}, pozycja {Position}). Czytam od początku.", newest, _state.Position);
                 _state = _state with { Position = 0 };

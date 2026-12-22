@@ -290,7 +290,7 @@ Według [4.3](#43-konto-synchronizacji-katalogu-opcjonalne), w każdej domenie, 
 `Filter.Domains` ogranicza zbierane eventy do wymienionych domen; pusta lista oznacza wszystkie. Synchronizacji katalogu nie ustawia się tutaj, tylko w panelu (krok 5.9).
 
 ### 5.5 Baza
-**PostgreSQL** na `<SERWER>`:
+**PostgreSQL** na `<SERWER>`. Najpierw zainstaluj [Visual C++ Runtime x64](https://aka.ms/vs/17/release/vc_redist.x64.exe): czysty Windows Server go nie ma, a bez niego baza się nie uruchomi.
 ```powershell
 .\install-postgres.ps1 -Zip pg.zip -DbAccount '<NB>\gmsa-admondb$' -IngestAccount '<NB>\gmsa-admoning$' -PanelAccount '<NB>\gmsa-admon$' -OwnerAccount '<NB>\gmsa-admonmnt$'
 ```
@@ -335,7 +335,7 @@ Usługi piszą do dziennika Application, źródła `ADMonitoringAgent`, `ADMonit
 | Objaw | Przyczyna |
 |---|---|
 | Usługi działają, API odpowiada 503 | baza nie działa albo `ADMonitoringMaintenance` nie założył jeszcze schematu |
-| Kolejka agenta rośnie | port 8443 (reguła wpuszcza tylko adres z `-AgentIp`), certyfikat agenta, `AllowedAgents` albo brak dostępu do CRL z `<SERWER>` |
+| Kolejka agenta rośnie | port 8443 (reguła wpuszcza tylko adres z `-AgentIp`), certyfikat agenta, `AllowedAgents` unieważniony certyfikat albo brak dostępu do CRL z `<SERWER>` lub `<WEC>` |
 | Synchronizacja domeny stoi | dziennik agenta podaje domenę, połączenie i sposób logowania. LDAPS/StartTLS: kontroler nie ma certyfikatu albo `<WEC>` mu nie ufa. Certyfikat: CA nie jest w NTAuth tego lasu albo numer seryjny w koncie się nie zgadza. Hasło: zmienione w AD albo wymieniono certyfikat `<WEC>` (wpisz hasło ponownie). Konto usługi: brak zaufania do `<DOMENA_WEC>` |
 | SSO odpowiada „wymaga Kerberosa” | wejście po adresie IP albo skróconej nazwie, brak SPN, brak `AuthServerAllowlist` |
 | Logowanie działa, ale „brak dostępu” | konto nie jest w `ADMonitoring` ani `ADMonitoring-Admins` |

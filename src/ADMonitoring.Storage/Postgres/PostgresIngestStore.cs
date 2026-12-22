@@ -25,6 +25,7 @@ public sealed class PostgresIngestStore(NpgsqlDataSource db) : IIngestStore
     ];
     private static readonly string ColumnList = string.Join(',', Columns.Select(c => c.Name));
 
+    public const long InsertLock = 280382164815;
     private readonly ConcurrentDictionary<DateOnly, bool> _partitions = new();
     static PostgresIngestStore() => DapperSetup.Apply();
 
@@ -40,6 +41,7 @@ public sealed class PostgresIngestStore(NpgsqlDataSource db) : IIngestStore
     public async Task<IngestResult> InsertAsync(IReadOnlyList<AuditEvent> events, CancellationToken ct)
     {
         if (events.Count == 0) return new(0, 0);
+        events = EventLimits.Fit(events, DateTime.UtcNow);
         try { return await InsertOnceAsync(events, ct); }
         // miesiąc został w międzyczasie zarchiwizowany i jego partycji już nie ma; zakładamy ją ponownie
         catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.CheckViolation) { _partitions.Clear(); return await InsertOnceAsync(events, ct); }
@@ -57,11 +59,13 @@ public sealed class PostgresIngestStore(NpgsqlDataSource db) : IIngestStore
             foreach (var e in events)
             {
                 await w.StartRowAsync(ct);
-                foreach (var (_, type, get) in Columns)
-                    if (get(e) is { } v) await w.WriteAsync(v, type, ct); else await w.WriteNullAsync(ct);
+                foreach (var (name, type, get) in Columns)
+                    if (EventLimits.Clip(name, get(e)) is { } v) await w.WriteAsync(v, type, ct); else await w.WriteNullAsync(ct);
             }
             await w.CompleteAsync(ct);
         }
+        // Zapisy idą po kolei: panel czyta eventy według id, więc mniejszy numer nie może pojawić się po większym.
+        await using (var l = new NpgsqlCommand($"SELECT pg_advisory_xact_lock({InsertLock})", c) { CommandTimeout = 100 }) await l.ExecuteNonQueryAsync(ct);
         await using var ins = new NpgsqlCommand($"INSERT INTO events ({ColumnList}) SELECT {ColumnList} FROM batch ORDER BY time, record_id ON CONFLICT DO NOTHING", c);
         var n = await ins.ExecuteNonQueryAsync(ct);
         await Exec(c, """
@@ -99,7 +103,7 @@ public sealed class PostgresIngestStore(NpgsqlDataSource db) : IIngestStore
         await c.ExecuteAsync(new CommandDefinition("""
             INSERT INTO directory_members (group_guid, member_dn, domain, snapshot_id)
             SELECT DISTINCT x.guid, m, @Domain, @SnapshotId FROM jsonb_to_recordset(CAST(@json AS jsonb)) AS x(guid text, members jsonb), jsonb_array_elements_text(x.members) m WHERE x.members IS NOT NULL AND jsonb_typeof(x.members) = 'array'
-            ON CONFLICT (group_guid, member_dn) DO UPDATE SET snapshot_id = excluded.snapshot_id, domain = excluded.domain
+            ON CONFLICT (group_guid, md5(member_dn)) DO UPDATE SET snapshot_id = excluded.snapshot_id, domain = excluded.domain
             """, p, tx, cancellationToken: ct));
         await tx.CommitAsync(ct);
     }

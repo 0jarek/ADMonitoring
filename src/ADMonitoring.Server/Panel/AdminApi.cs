@@ -118,7 +118,7 @@ public static class AdminApi
             var q = new EventQuery { Domains = r.Domains.Length > 0 ? [.. doms.Intersect(r.Domains, StringComparer.OrdinalIgnoreCase)] : doms, EventIds = m.EventIds, Actions = m.Actions, Categories = m.Categories, Success = m.Success, From = now.AddDays(-7), To = now };
             var rows = await store.EventsAsync(q, null, 5000, false, ct);
             var domains = await store.DomainsAsync(ct);
-            var dcs = m.OnDomainControllers ? (await store.DirectoryAsync(new() { Domains = [.. domains.Select(d => d.Domain)], Types = [DirectoryTypes.Computer], Limit = 50_000 }, ct)).Where(c => ((c.Uac ?? 0) & 0x2000) != 0).Select(c => $"{(c.SamName ?? c.Name).TrimEnd('$')}.{c.Domain}").ToHashSet(StringComparer.OrdinalIgnoreCase) : [];
+            var dcs = m.OnDomainControllers ? await DomainControllers.NamesAsync(store, domains, ct) : [];
             var ctx = await RuleContext.BuildAsync(store, [r], rows, dcs, ct);
             // dane eventu (pola data.*) są tylko w pełnym evencie; dla podglądu doczytujemy je, póki jest ich niewiele
             var data = new Dictionary<long, string>();
@@ -142,7 +142,7 @@ public static class AdminApi
         g.MapPut("/rules/{id}", async (string id, RuleConfig c, HttpContext http, IPanelStore store, CancellationToken ct) =>
         {
             if (AlertRules.All.FirstOrDefault(r => r.Id == id) is not { } r) return Results.NotFound();
-            if (r.DefaultThreshold > 0 && c.Threshold is < 1 or > 100_000 || r.DefaultMinutes > 0 && c.Minutes is < 1 or > 1440) return http.Error(400, new("Próg lub okno poza zakresem.", "Threshold or window out of range."));
+            if (r.DefaultThreshold > 0 && c.Threshold is < 1 or > CustomRules.MaxThreshold || r.DefaultMinutes > 0 && c.Minutes is < 1 or > 1440) return http.Error(400, new("Próg lub okno poza zakresem.", "Threshold or window out of range."));
             var me = http.Access(); await store.SetSettingAsync(new("rule." + id, JsonSerializer.Serialize(c, Json.Options), me.Name, DateTime.UtcNow), ct);
             await store.AuditAsync(me.Sid, me.Name, http.Ip(), "rule_change", $"{r.Title.Pl}: {(c.Enabled ? "włączona" : "WYŁĄCZONA")}, próg {c.Threshold}, okno {c.Minutes}", ct); return Results.NoContent();
         });

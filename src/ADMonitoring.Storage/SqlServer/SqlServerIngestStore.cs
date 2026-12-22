@@ -9,18 +9,18 @@ namespace ADMonitoring.Storage.SqlServer;
 
 public sealed class SqlServerIngestStore(string connectionString) : IIngestStore
 {
-    /// <summary>Len to długość kolumny; dłuższy tekst jest przycinany, a pełna wartość zostaje w data i xml. 0 = nvarchar(max).</summary>
-    private static readonly (string Name, string Type, int Len, Func<AuditEvent, object?> Get)[] Columns =
+    /// <summary>Type pusty = tekst o długości z EventLimits, a bez wpisu nvarchar(max). Dłuższy tekst jest przycinany, pełna wartość zostaje w data i xml.</summary>
+    private static readonly (string Name, string Type, Func<AuditEvent, object?> Get)[] Columns =
     [
-        ("time", "datetime2(6)", -1, e => e.Time), ("computer", "", 255, e => e.Computer), ("channel", "", 128, e => e.Channel), ("record_id", "bigint", -1, e => e.RecordId), ("domain", "", 255, e => e.Domain), ("event_id", "int", -1, e => e.EventId),
-        ("provider", "", 256, e => e.Provider), ("category", "", 64, e => e.Category), ("action", "", 64, e => e.Action), ("success", "bit", -1, e => e.Success), ("actor_sid", "", 190, e => e.ActorSid), ("actor_sid_source", "", 16, e => e.ActorSidSource),
-        ("actor_name", "", 256, e => e.ActorName), ("actor_domain", "", 256, e => e.ActorDomain), ("actor_logon_id", "", 64, e => e.ActorLogonId), ("target_sid", "", 190, e => e.TargetSid), ("target_name", "", 256, e => e.TargetName), ("target_domain", "", 256, e => e.TargetDomain),
-        ("member_sid", "", 190, e => e.MemberSid), ("member_name", "", 4000, e => e.MemberName), ("object_dn", "", 4000, e => e.ObjectDn), ("object_class", "", 256, e => e.ObjectClass), ("object_guid", "", 64, e => e.ObjectGuid), ("attribute", "", 256, e => e.Attribute),
-        ("attribute_value", "", 0, e => e.AttributeValue), ("value_change", "", 64, e => e.ValueChange), ("correlation_id", "", 64, e => e.CorrelationId), ("source_ip", "", 64, e => e.SourceIp), ("source_host", "", 256, e => e.SourceHost), ("logon_type", "int", -1, e => e.LogonType),
-        ("status", "", 64, e => e.Status), ("data", "", 0, e => JsonSerializer.Serialize(e.Data, Json.Options)), ("xml", "", 0, e => e.Xml),
+        ("time", "datetime2(6)", e => e.Time), ("computer", "", e => e.Computer), ("channel", "", e => e.Channel), ("record_id", "bigint", e => e.RecordId), ("domain", "", e => e.Domain), ("event_id", "int", e => e.EventId),
+        ("provider", "", e => e.Provider), ("category", "", e => e.Category), ("action", "", e => e.Action), ("success", "bit", e => e.Success), ("actor_sid", "", e => e.ActorSid), ("actor_sid_source", "", e => e.ActorSidSource),
+        ("actor_name", "", e => e.ActorName), ("actor_domain", "", e => e.ActorDomain), ("actor_logon_id", "", e => e.ActorLogonId), ("target_sid", "", e => e.TargetSid), ("target_name", "", e => e.TargetName), ("target_domain", "", e => e.TargetDomain),
+        ("member_sid", "", e => e.MemberSid), ("member_name", "", e => e.MemberName), ("object_dn", "", e => e.ObjectDn), ("object_class", "", e => e.ObjectClass), ("object_guid", "", e => e.ObjectGuid), ("attribute", "", e => e.Attribute),
+        ("attribute_value", "", e => e.AttributeValue), ("value_change", "", e => e.ValueChange), ("correlation_id", "", e => e.CorrelationId), ("source_ip", "", e => e.SourceIp), ("source_host", "", e => e.SourceHost), ("logon_type", "int", e => e.LogonType),
+        ("status", "", e => e.Status), ("data", "", e => JsonSerializer.Serialize(e.Data, Json.Options)), ("xml", "", e => e.Xml),
     ];
     private static readonly string ColumnList = string.Join(',', Columns.Select(c => c.Name));
-    private static readonly string TempTable = "CREATE TABLE #batch (" + string.Join(',', Columns.Select(c => c.Name + " " + (c.Len < 0 ? c.Type : $"nvarchar({(c.Len == 0 ? "max" : c.Len)}) COLLATE DATABASE_DEFAULT"))) + ")";
+    private static readonly string TempTable = "CREATE TABLE #batch (" + string.Join(',', Columns.Select(c => c.Name + " " + (c.Type.Length > 0 ? c.Type : $"nvarchar({(EventLimits.Length.TryGetValue(c.Name, out var n) ? n : "max")}) COLLATE DATABASE_DEFAULT"))) + ")";
 
     private readonly ConcurrentDictionary<DateOnly, bool> _partitions = new();
     static SqlServerIngestStore() => DapperSetup.Apply();
@@ -37,13 +37,14 @@ public sealed class SqlServerIngestStore(string connectionString) : IIngestStore
     {
         var t = new DataTable();
         foreach (var c in Columns) t.Columns.Add(c.Name, c.Type switch { "datetime2(6)" => typeof(DateTime), "bigint" => typeof(long), "int" => typeof(int), "bit" => typeof(bool), _ => typeof(string) });
-        foreach (var e in events) t.Rows.Add([.. Columns.Select(c => c.Get(e) switch { null => DBNull.Value, string s when c.Len > 0 && s.Length > c.Len => s[..c.Len], var v => v })]);
+        foreach (var e in events) t.Rows.Add([.. Columns.Select(c => EventLimits.Clip(c.Name, c.Get(e)) ?? DBNull.Value)]);
         return t;
     }
 
     public async Task<IngestResult> InsertAsync(IReadOnlyList<AuditEvent> events, CancellationToken ct)
     {
         if (events.Count == 0) return new(0, 0);
+        events = EventLimits.Fit(events, DateTime.UtcNow);
         await using var c = await Open(ct);
         foreach (var m in events.Select(e => new DateOnly(e.Time.Year, e.Time.Month, 1)).Distinct().Where(m => !_partitions.ContainsKey(m)))
         {
@@ -78,6 +79,9 @@ public sealed class SqlServerIngestStore(string connectionString) : IIngestStore
             """, s, cancellationToken: ct));
     }
 
+    /// <summary>DN dłuższy niż kolumna przycinamy, żeby jeden obiekt nie zatrzymał synchronizacji całej domeny.</summary>
+    private static DirectoryObject Fit(DirectoryObject o) => o with { Dn = o.Dn.Clip(4000), Name = o.Name.Clip(1024), Upn = o.Upn?.Clip(1024), SamName = o.SamName?.Clip(256), Members = o.Members?.ConvertAll(m => m.Clip(4000)) };
+
     private const string ObjectColumns = "domain, type, sid, sam_name, name, upn, dn, enabled, uac, admin_count, created_at, changed_at, password_set_at, last_logon_at, expires_at, primary_group_sid, data, snapshot_id, last_seen, deleted_at";
 
     public async Task SaveDirectoryAsync(DirectoryChunk k, CancellationToken ct)
@@ -96,7 +100,7 @@ public sealed class SqlServerIngestStore(string connectionString) : IIngestStore
                 GROUP BY x.guid, CONVERT(binary(32), HASHBYTES('SHA2_256', LOWER(CAST(v.value AS nvarchar(4000)))))) AS n ON m.group_guid = n.guid AND m.member_hash = n.h
             WHEN MATCHED THEN UPDATE SET snapshot_id = @SnapshotId, domain = @Domain
             WHEN NOT MATCHED THEN INSERT (group_guid, member_dn, domain, snapshot_id) VALUES (n.guid, n.member_dn, @Domain, @SnapshotId);
-            """, new { json = JsonSerializer.Serialize(k.Objects, SnakeCase), k.Domain, k.SnapshotId }, tx, 300, cancellationToken: ct));
+            """, new { json = JsonSerializer.Serialize(k.Objects.Select(Fit), SnakeCase), k.Domain, k.SnapshotId }, tx, 300, cancellationToken: ct));
         await tx.CommitAsync(ct);
     }
 

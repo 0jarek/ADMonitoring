@@ -8,15 +8,20 @@ param([Parameter(Mandatory)][string]$Zip, [Parameter(Mandatory)][string]$DbAccou
 . "$PSScriptRoot\common.ps1"
 function Run([string]$exe, [string[]]$a) { $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'; $o = & $exe @a 2>&1 | Out-String; $rc = $LASTEXITCODE; $ErrorActionPreference = $old; if ($rc) { throw "$(Split-Path $exe -Leaf) kod ${rc}: $o" }; $o.Trim() }
 try {
+    # paczka binarna PostgreSQL nie zawiera tej biblioteki, a bez niej initdb kończy się bez komunikatu
+    $vc = 'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll' | Where-Object { -not (Test-Path "$env:SystemRoot\System32\$_") }
+    if ($vc) { throw "brak Visual C++ Runtime x64 ($($vc -join ', ')). Zainstaluj vc_redist.x64.exe od Microsoftu i uruchom skrypt ponownie" }
     Expand-App $Zip $Dir 'ADMonitoringDB'
     $bin = "$Dir\pgsql\bin"; $fqdn = [Net.Dns]::GetHostEntry('').HostName; $realm = $env:USERDNSDOMAIN
     if (-not $realm) { $realm = (Get-CimInstance Win32_ComputerSystem).Domain.ToUpper() }; $nb = ($IngestAccount -split '\\')[0]
-    icacls $Dir /grant "*$(Sid $DbAccount):(OI)(CI)RX" | Out-Null
+    # bez dziedziczenia: na dysku D: grupa Users może zwykle dopisywać pliki, a stąd startuje usługa bazy
+    $me = "*$([Security.Principal.WindowsIdentity]::GetCurrent().User.Value)"
+    Set-PrivateDir $Dir $DbAccount 'RX'
     if (-not (Test-Path "$Data\PG_VERSION")) {
         if (Test-Path $Data) { Remove-Item $Data -Recurse -Force }
         New-Item -ItemType Directory -Force $Data | Out-Null
         # initdb i postgres porzucają token administratora, więc bieżące konto dostaje prawa wprost (zdejmowane niżej)
-        icacls $Data /grant "*$([Security.Principal.WindowsIdentity]::GetCurrent().User.Value):(OI)(CI)F" | Out-Null; $env:LC_MESSAGES = 'C'
+        icacls $Data /grant "${me}:(OI)(CI)F" | Out-Null; icacls $Dir /grant "${me}:(OI)(CI)RX" | Out-Null; $env:LC_MESSAGES = 'C'
         Run "$bin\initdb.exe" @('-D', $Data, '-U', 'postgres', '-E', 'UTF8', '--locale-provider=builtin', '--builtin-locale=C.UTF-8', '--locale=C', '--data-checksums', '-A', 'trust') | Out-Null
         # zakładanie bazy: chwilowo dostępna tylko z 127.0.0.1 na porcie 55432
         Start-Process "$bin\pg_ctl.exe" -ArgumentList "start -w -D `"$Data`" -l `"$Data\init.log`" -o `"-p 55432 -c listen_addresses=127.0.0.1`"" -WindowStyle Hidden
@@ -40,6 +45,7 @@ try {
     }
     if ($DbAdmin) { $x = $DbAdmin -split '\\'; $hba += "host all dbadmin samehost sspi map=dbadmin include_realm=1`n"; $ident += "dbadmin `"$($x[1])@$($x[0])`" dbadmin`n" }
     [IO.File]::WriteAllText("$Data\pg_hba.conf", $hba, $enc); [IO.File]::WriteAllText("$Data\pg_ident.conf", $ident, $enc)
+    icacls $Dir /remove:g $me | Out-Null; icacls $Data /remove:g $me | Out-Null
     Set-PrivateDir $Data $DbAccount 'M'; icacls "$Data\*" /reset /T /C /Q | Out-Null
     Set-GmsaService 'ADMonitoringDB' 'ADMonitoring - Database (PostgreSQL)' "`"$bin\pg_ctl.exe`" runservice -N ADMonitoringDB -D `"$Data`" -w" $DbAccount
     Restart-Service ADMonitoringDB -Force; Start-Sleep 5

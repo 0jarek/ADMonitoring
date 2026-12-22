@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 DOTNET=${DOTNET:-$([ -x ~/.dotnet10/dotnet ] && echo ~/.dotnet10/dotnet || echo dotnet)}
-C=$(docker run -d --rm -e POSTGRES_HOST_AUTH_METHOD=trust -p 127.0.0.1::5432 postgres:18); M=
+C=$(docker run -d --rm -e POSTGRES_HOST_AUTH_METHOD=trust -p 127.0.0.1::5432 postgres:18 -c max_connections=500); M=
 trap 'docker stop "$C" $M >/dev/null' EXIT
 P=$(docker port "$C" 5432 | head -1 | cut -d: -f2)
 if [ -z "${NO_MSSQL:-}" ]; then

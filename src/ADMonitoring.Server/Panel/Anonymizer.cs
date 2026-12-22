@@ -50,12 +50,12 @@ public sealed partial class Anonymizer
         var p = new Pass(this);
         XDocument? doc = null;
         try { doc = XDocument.Parse(xml, LoadOptions.PreserveWhitespace); } catch (System.Xml.XmlException) { }
-        if (doc is null) return (p.Text(xml), message is null ? null : p.Text(message));
+        if (doc is null) return ("", null);   // bez pól nie wiadomo, co jest daną osobową
         p.Collect(doc);
         // pola techniczne (OID, GUID, wersje) wyglądają czasem jak adres IP, a nic nie zdradzają
-        foreach (var t in doc.DescendantNodes().OfType<XText>().Where(t => t.Parent?.Attribute("Name")?.Value is not { } n || !Technical().IsMatch(n))) t.Value = p.Text(t.Value);
+        foreach (var t in doc.DescendantNodes().OfType<XText>().Where(t => t.Parent?.Attribute("Name")?.Value is not { } n || !Technical().IsMatch(n))) t.Value = p.Whole(t.Value) ?? p.Text(t.Value);
         foreach (var a in doc.Descendants().Attributes().Where(a => !a.IsNamespaceDeclaration && a.Name.LocalName is not ("Name" or "Guid" or "SystemTime"))) a.Value = p.Text(a.Value);
-        return (doc.ToString(SaveOptions.DisableFormatting), message is null ? null : p.Text(message));
+        return (doc.ToString(SaveOptions.DisableFormatting), message is null ? null : p.Text(p.Values(message)));
     }
 
     private string Hash(string v) => Convert.ToHexStringLower(HMACSHA256.HashData(_key, Encoding.UTF8.GetBytes(v.ToLowerInvariant())))[..8];
@@ -89,12 +89,15 @@ public sealed partial class Anonymizer
     // Atrybuty i pola z danymi osobowymi albo opisowymi: cała wartość dostaje zamiennik
     private static readonly HashSet<string> TextFields = new(StringComparer.OrdinalIgnoreCase)
         { "DisplayName", "HomeDirectory", "HomePath", "ScriptPath", "ProfilePath", "UserWorkstations", "UserParameters", "SidHistory" };
-    private static readonly HashSet<string> TextAttributes = new(StringComparer.OrdinalIgnoreCase)
+    // Atrybuty, których wartość jest techniczna i potrzebna do analizy; nazwy, SID-y i DN-y w środku i tak są podmieniane.
+    // Każdy inny atrybut (opis, telefon, własne pola firmy) dostaje zamiennik w całości.
+    private static readonly HashSet<string> TechnicalAttributes = new(StringComparer.OrdinalIgnoreCase)
     {
-        "description", "displayName", "givenName", "sn", "cn", "name", "initials", "mail", "proxyAddresses", "userPrincipalName", "telephoneNumber", "mobile", "homePhone",
-        "ipPhone", "pager", "facsimileTelephoneNumber", "otherTelephone", "title", "department", "company", "division", "physicalDeliveryOfficeName", "streetAddress",
-        "postOfficeBox", "l", "st", "postalCode", "c", "co", "info", "wWWHomePage", "url", "employeeID", "employeeNumber", "homeDirectory", "scriptPath", "profilePath",
-        "comment", "notes", "location", "managedBy", "manager", "dNSHostName", "servicePrincipalName", "sAMAccountName", "msDS-AdditionalDnsHostName",
+        "userAccountControl", "msDS-User-Account-Control-Computed", "groupType", "sAMAccountType", "adminCount", "primaryGroupID", "objectClass", "objectCategory", "objectSid", "objectGUID", "sIDHistory", "instanceType", "systemFlags", "flags", "isDeleted", "isRecycled", "isCriticalSystemObject",
+        "nTSecurityDescriptor", "msDS-AllowedToActOnBehalfOfOtherIdentity", "msDS-GroupMSAMembership", "member", "memberOf", "msDS-MembersForAzRole", "gPLink", "gPOptions", "versionNumber", "gPCFileSysPath", "gPCFunctionalityVersion", "gPCMachineExtensionNames", "gPCUserExtensionNames",
+        "pwdLastSet", "accountExpires", "lockoutTime", "lastLogon", "lastLogonTimestamp", "badPwdCount", "badPasswordTime", "logonCount", "logonHours", "whenCreated", "whenChanged", "uSNCreated", "uSNChanged", "dSCorePropagationData", "codePage", "countryCode",
+        "msDS-SupportedEncryptionTypes", "msDS-Behavior-Version", "msDS-ManagedPasswordInterval", "ms-DS-MachineAccountQuota", "minPwdLength", "minPwdAge", "maxPwdAge", "pwdHistoryLength", "pwdProperties", "lockoutThreshold", "lockoutDuration", "lockOutObservationWindow",
+        "trustDirection", "trustType", "trustAttributes", "msDS-PasswordSettingsPrecedence", "msDS-MinimumPasswordLength", "msDS-PasswordComplexityEnabled", "msDS-PasswordReversibleEncryptionEnabled", "msDS-LockoutThreshold",
     };
     private static readonly HashSet<int> GroupEvents = [4727, 4728, 4729, 4730, 4731, 4732, 4733, 4734, 4735, 4737, .. Enumerable.Range(4744, 21), 4799];
 
@@ -105,7 +108,19 @@ public sealed partial class Anonymizer
         private readonly HashSet<string> _domains = new(o._domains, StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, string> _ips = [];
         private readonly HashSet<string> _netbios = new(o._netbiosLabel.Keys, StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, string> _whole = new(StringComparer.OrdinalIgnoreCase);
         private string _host = "";
+
+        /// <summary>Zamiennik, gdy cały tekst jest ukrywaną wartością.</summary>
+        public string? Whole(string s) => _whole.GetValueOrDefault(s.Trim());
+
+        /// <summary>Ukrywane wartości w opisie z Windows, zanim inne reguły pokroją je na kawałki. Krótkie (np. „12”) tylko tam, gdzie są całą wartością pola.</summary>
+        public string Values(string s)
+        {
+            foreach (var (v, t) in _whole.OrderByDescending(x => x.Key.Length))
+                s = Regex.Replace(s, v.Length < 4 ? @"(?<=:[\t ]*)" + Regex.Escape(v) + @"(?=\s*$)" : @"(?<![\p{L}\p{N}])" + string.Join(@"\s+", v.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Select(Regex.Escape)) + @"(?![\p{L}\p{N}])", _ => t, RegexOptions.IgnoreCase | RegexOptions.Multiline);
+            return s;
+        }
         private Regex? _fqdn, _literal;
 
         public void Collect(XDocument doc)
@@ -121,8 +136,11 @@ public sealed partial class Anonymizer
                 if (!Skip(v)) { if (v.Contains('.')) _domains.Add(v.TrimEnd('.')); else if (v.Equals(_host, StringComparison.OrdinalIgnoreCase)) Host(v); else { _netbios.Add(v); _names.TryAdd(v, Case(o.DomainLabel(v), v)); } }
             foreach (var (n, v) in fields)
             {
+                // całe wartości przed innymi regułami: opis „{Zima2026}” albo numer telefonu nie jest wartością techniczną
+                if (n == "AttributeValue") { if (v is not ("" or "-") && !TechnicalAttributes.Contains(attribute ?? "") && !Dn().IsMatch(v)) _whole.TryAdd(v, o.Token("text", v)); if (!_whole.ContainsKey(v)) continue; }
+                else if (TextFields.Contains(n) && v is not ("" or "-") && !v.StartsWith("%%") && n != "SidHistory") _whole.TryAdd(v, o.Token(n == "DisplayName" ? "name" : "text", v));
                 if (Skip(v) || n.EndsWith("DomainName", StringComparison.OrdinalIgnoreCase) || n is "Domain" or "DSName") continue;
-                if (n == "AttributeValue") { if (TextAttributes.Contains(attribute) && !v.Contains("=")) _names.TryAdd(v, o.Token("text", v)); continue; }
+                if (n == "AttributeValue") { _names.TryAdd(v, _whole[v]); continue; }
                 if (TextFields.Contains(n)) { _names.TryAdd(v, o.Token(n == "DisplayName" ? "name" : "text", v)); continue; }
                 if (n == "UserPrincipalName") { Account(v, "user"); continue; }
                 // zadania harmonogramu: ścieżka \Firma\Kopia; wbudowane \Microsoft\... zostają
@@ -196,7 +214,7 @@ public sealed partial class Anonymizer
 
         private string Rdn(string v)
         {
-            if (Keep.Contains(v.Trim()) || v.StartsWith('{')) return v;
+            if (Keep.Contains(v.Trim()) || v.StartsWith('{') || _whole.ContainsValue(v)) return v;
             if (_names.TryGetValue(v.Replace("\\,", ","), out var t)) return Case(t, v);
             var del = v.IndexOf("\\0ADEL:", StringComparison.OrdinalIgnoreCase);   // obiekt usunięty: nazwa\0ADEL:guid
             if (del > 0) return Rdn(v[..del]) + v[del..];
@@ -222,6 +240,7 @@ public sealed partial class Anonymizer
     }
 
     [GeneratedRegex(@"S-1-5-21-(\d+-\d+-\d+)")] private static partial Regex DomainSid();
+    [GeneratedRegex(@"^(CN|OU|DC)=.+,DC=[\w-]+$", RegexOptions.IgnoreCase)] private static partial Regex Dn();
     [GeneratedRegex(@"\bDC=[\w-]+(?:,DC=[\w-]+)*", RegexOptions.IgnoreCase)] private static partial Regex DcPath();
     [GeneratedRegex(@"\b(CN|OU)=((?:\\.|[^,;\\<>""'\r\n])+)", RegexOptions.IgnoreCase)] private static partial Regex RdnValue();
     [GeneratedRegex(@"(?<=\\\\)(?!host-)[A-Za-z0-9-]+(?=\\)")] private static partial Regex Unc();

@@ -17,6 +17,8 @@ public sealed class AgentOptions
     public required Uri ServerUrl { get; set; }
     /// <summary>Nazwa z certyfikatu klienta w LocalMachine\My; pusta = FQDN tego komputera.</summary>
     public string? CertificateName { get; set; }
+    /// <summary>Sprawdza na liście CRL, czy certyfikat serwera nie jest unieważniony.</summary>
+    public bool CheckCertificateRevocation { get; set; } = true;
     public EventFilterOptions Filter { get; set; } = new();
     public DirectoryOptions Directory { get; set; } = new();
 }

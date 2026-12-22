@@ -9,6 +9,8 @@ public sealed class IngestOptions
     public string CaThumbprint { get; set; } = "";
     /// <summary>Nazwy z certyfikatów agentów, które mogą wysyłać eventy.</summary>
     public string[] AllowedAgents { get; set; } = [];
+    /// <summary>Sprawdza listę CRL. Gdy serwer nie może jej pobrać, agent zostaje odrzucony i czeka z kolejką na dysku.</summary>
+    public bool CheckCertificateRevocation { get; set; } = true;
     public int MaxRequestMB { get; set; } = 256;
 }
 
@@ -16,6 +18,8 @@ public sealed class MaintenanceOptions
 {
     /// <summary>Liczy się tylko przy pierwszym uruchomieniu na pustej bazie. Potem wartość jest zapisana na stałe.</summary>
     public bool FourEyes { get; set; } = true;
+    /// <summary>Ile godzin zatwierdzony wniosek czeka na wykonanie. W tym czasie każdy administrator może go cofnąć. Tylko przy dwóch administratorach.</summary>
+    public int ExecutionDelayHours { get; set; } = 24;
     public int? InitialArchiveAfterMonths { get; set; } = 12;
     public int? InitialDeleteAfterMonths { get; set; } = 24;
 }

@@ -74,7 +74,7 @@ public sealed class PostgresMaintenanceStore(NpgsqlDataSource main, NpgsqlDataSo
         var count = await src.ExecuteScalarAsync<long>($"SELECT count(*) FROM {part}", commandTimeout: 0);
 
         await using var dst = await archive.OpenConnectionAsync(ct); await using var dtx = await dst.BeginTransactionAsync(ct);
-        await dst.ExecuteAsync($"CREATE TABLE IF NOT EXISTS {part} PARTITION OF events FOR VALUES FROM ('{month:yyyy-MM-dd} 00:00+00') TO ('{next:yyyy-MM-dd} 00:00+00')");
+        await dst.ExecuteAsync($"CREATE TABLE IF NOT EXISTS {part} PARTITION OF events FOR VALUES FROM ('{month:yyyy-MM-dd} 00:00+00') TO ('{next:yyyy-MM-dd} 00:00+00'); CREATE OR REPLACE TRIGGER no_truncate BEFORE TRUNCATE ON {part} FOR EACH STATEMENT EXECUTE FUNCTION admon_forbid()");
         var cols = string.Join(',', await src.QueryAsync<string>("SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'events' ORDER BY ordinal_position"));
         await dst.ExecuteAsync("CREATE TEMP TABLE incoming (LIKE events INCLUDING DEFAULTS) ON COMMIT DROP");
         await using (var read = await src.BeginRawBinaryCopyAsync($"COPY (SELECT {cols} FROM {part}) TO STDOUT (FORMAT BINARY)", ct))

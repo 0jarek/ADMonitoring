@@ -44,8 +44,10 @@ public class ServerTests
     [Fact]
     public void Login_is_throttled_per_account_regardless_of_spelling()
     {
-        var t = new LoginThrottle(); foreach (var u in new[] { "jan", "JAN", "TAILSPIN\\jan", "jan@tailspin.test", "jan" }) t.Failed(u, "1.1.1.1");
-        Assert.False(t.Allowed("jan", "2.2.2.2")); Assert.True(t.Allowed("ewa", "1.1.1.1")); for (var i = 0; i < 15; i++) t.Failed("x" + i, "1.1.1.1"); Assert.False(t.Allowed("ewa", "1.1.1.1"));
+        var t = new LoginThrottle(); foreach (var u in new[] { "jan", "JAN", "TAILSPIN\\jan", "jan@tailspin.test", "jan" }) Assert.True(t.TryBegin(u, "1.1.1.1"));
+        Assert.False(t.TryBegin("jan", "2.2.2.2")); for (var i = 0; i < 15; i++) Assert.True(t.TryBegin("x" + i, "1.1.1.1")); Assert.False(t.TryBegin("ewa", "1.1.1.1"));
+        var ok = new LoginThrottle(); for (var i = 0; i < 30; i++) { Assert.True(ok.TryBegin("ewa", "3.3.3.3")); ok.Succeeded("ewa", "3.3.3.3"); }
+        var race = new LoginThrottle(); var passed = 0; Parallel.For(0, 200, _ => { if (race.TryBegin("jan", "4.4.4.4")) Interlocked.Increment(ref passed); }); Assert.Equal(5, passed);
     }
 
     [Theory]

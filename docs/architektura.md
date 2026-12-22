@@ -135,6 +135,7 @@ sequenceDiagram
     B->>PAN: zatwierdzenie
     PAN->>DB: decyzja innej osoby
     MNT->>DB: odczyt zatwierdzonych wniosków
+    Note over MNT: 24 godziny na cofnięcie,<br/>wpis w dzienniku Windows
     MNT->>AD: czy obie osoby nadal są w ADMonitoring-Admins?
     alt tak
         MNT->>DB: zmiana polityki albo usunięcie miesięcy

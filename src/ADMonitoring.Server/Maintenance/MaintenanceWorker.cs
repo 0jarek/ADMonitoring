@@ -9,8 +9,11 @@ public sealed record PurgeParameters(string Before);
 /// Jedyny kod, który usuwa dane. Wykonuje wyłącznie: partycje, archiwizację i retencję według polityki oraz zatwierdzone wnioski.
 /// Każda operacja trafia do maintenance_log i do dziennika Windows (stąd na WEC, poza zasięg administratora tej bazy).
 /// </summary>
-public sealed class MaintenanceRunner(IMaintenanceStore store, IAdminCheck admins, ILogger<MaintenanceRunner> log)
+public sealed class MaintenanceRunner(IMaintenanceStore store, IAdminCheck admins, ILogger<MaintenanceRunner> log, TimeSpan executionDelay = default)
 {
+    private readonly HashSet<string> _announced = [];
+    private sealed class Progress { public long Deleted; }
+
     /// <summary>Miesiąc jest „starszy niż N miesięcy”, gdy skończył się co najmniej N miesięcy temu.</summary>
     public static bool IsOlder(DateOnly month, int months, DateTime now) => month.AddMonths(1 + months).ToDateTime(TimeOnly.MinValue) <= now;
 
@@ -27,30 +30,30 @@ public sealed class MaintenanceRunner(IMaintenanceStore store, IAdminCheck admin
         if (await store.ExpireRequestsAsync(ct) is > 0 and var n) await Record("expire", $"wygasłe wnioski: {n}", null, ct);
 
         var p = await store.PolicyAsync(ct);
-        if (p.DeleteAfterMonths is { } del) await Drop(x => IsOlder(x, del, now), "retention", null, ct);
+        if (p.DeleteAfterMonths is { } del) await Drop(x => IsOlder(x, del, now), "retention", null, new(), ct);
         if (p.ArchiveAfterMonths is { } arc)
             foreach (var x in (await store.MonthsAsync(false, ct)).Where(x => IsOlder(x, arc, now)))
                 await Record("archive", $"{x:yyyy-MM}: {await store.ArchiveMonthAsync(x, ct)} eventów przeniesionych do archiwum", null, ct);
     }
 
-    private async Task<long> Drop(Func<DateOnly, bool> which, string op, string? request, CancellationToken ct)
+    private async Task<long> Drop(Func<DateOnly, bool> which, string op, string? request, Progress done, CancellationToken ct)
     {
-        long total = 0;
         foreach (var arch in new[] { false, true })
             foreach (var x in (await store.MonthsAsync(arch, ct)).Where(which))
             {
                 var where = arch ? "archiwum" : "baza główna";
                 await Record(op, $"{x:yyyy-MM} ({where}): usuwanie", request, ct);          // ślad powstaje przed usunięciem
-                var n = await store.DropMonthAsync(x, arch, ct); total += n;
+                var n = await store.DropMonthAsync(x, arch, ct); done.Deleted += n;
                 await Record(op, $"{x:yyyy-MM} ({where}): usunięto {n} eventów", request, ct);
             }
-        return total;
+        return done.Deleted;
     }
 
     public async Task RunRequestsAsync(DateTime now, CancellationToken ct)
     {
         foreach (var r in await store.ApprovedRequestsAsync(ct))
         {
+            var done = new Progress(); string? result = null;
             try
             {
                 if (await store.FourEyesAsync(ct))
@@ -59,9 +62,15 @@ public sealed class MaintenanceRunner(IMaintenanceStore store, IAdminCheck admin
                     if (r.DecidedBySid is null || r.DecidedBySid == r.RequestedBySid) throw new InvalidOperationException("brak zgody drugiego administratora");
                     foreach (var (sid, name) in new[] { (r.RequestedBySid, r.RequestedBy), (r.DecidedBySid, r.DecidedBy) })
                         if (!await admins.IsAdminAsync(sid, ct)) throw new InvalidOperationException($"{name} nie jest już w grupie administratorów");
+                    // czas na sprzeciw: przejęty panel może podrobić obie zgody, ale nie zrobi tego niezauważenie
+                    if (r.DecidedAt is not { } decided) throw new InvalidOperationException("brak daty zatwierdzenia");
+                    if (executionDelay > TimeSpan.Zero && decided + executionDelay > now)
+                    {
+                        if (_announced.Add(r.Id)) await Record("request", $"zatwierdzony, wykonanie nie wcześniej niż {decided + executionDelay:yyyy-MM-dd HH:mm} UTC, do tego czasu można go cofnąć: {r.Kind} {r.Parameters}; wnioskował {r.RequestedBy}, zatwierdził {r.DecidedBy}", r.Id, ct);
+                        continue;
+                    }
                 }
                 await Record("request", $"{r.Kind} {r.Parameters}; wnioskował {r.RequestedBy}, zatwierdził {r.DecidedBy ?? "-"}; powód: {r.Reason}", r.Id, ct);
-                string result;
                 switch (r.Kind)
                 {
                     case "change_retention":
@@ -72,7 +81,7 @@ public sealed class MaintenanceRunner(IMaintenanceStore store, IAdminCheck admin
                     case "purge":
                         var before = DateOnly.ParseExact(JsonSerializer.Deserialize<PurgeParameters>(r.Parameters, Json.Options)!.Before + "-01", "yyyy-MM-dd");
                         if (before > new DateOnly(now.Year, now.Month, 1)) throw new InvalidOperationException("bieżącego miesiąca nie można usunąć");
-                        result = $"usunięto {await Drop(x => x < before, "purge", r.Id, ct)} eventów sprzed {before:yyyy-MM}";
+                        result = $"usunięto {await Drop(x => x < before, "purge", r.Id, done, ct)} eventów sprzed {before:yyyy-MM}";
                         break;
                     default: throw new InvalidOperationException($"nieznana operacja {r.Kind}");
                 }
@@ -81,8 +90,11 @@ public sealed class MaintenanceRunner(IMaintenanceStore store, IAdminCheck admin
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                await store.FinishRequestAsync(r.Id, false, ex.Message, ct);
-                await Record("request", $"NIE wykonano: {ex.Message}", r.Id, ct);
+                // usuniętych miesięcy nie da się cofnąć, więc wynik musi mówić, co naprawdę się stało
+                if (result is not null) { await store.FinishRequestAsync(r.Id, true, result, ct); await Record("request", $"wykonano: {result}; pierwszy zapis wyniku nie powiódł się: {ex.Message}", r.Id, ct); continue; }
+                var failure = done.Deleted > 0 ? $"usunięto {done.Deleted} eventów, potem przerwano: {ex.Message}" : ex.Message;
+                await store.FinishRequestAsync(r.Id, false, failure, ct);
+                await Record("request", done.Deleted > 0 ? $"wykonano częściowo: {failure}" : $"NIE wykonano: {failure}", r.Id, ct);
             }
         }
     }

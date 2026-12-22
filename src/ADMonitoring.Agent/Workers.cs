@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Reflection;
+using System.Security.Cryptography;
 using ADMonitoring.Core;
 using Microsoft.Extensions.Options;
 
@@ -36,14 +37,28 @@ public sealed class SendWorker(Spool spool, Collector collector, HttpClient http
     private static readonly string Version = Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion;
     private bool _offline;
 
-    protected override async Task ExecuteAsync(CancellationToken ct)
+    // osobno: błąd statusu nie może zatrzymać wysyłania eventów, a długa paczka statusu
+    protected override Task ExecuteAsync(CancellationToken ct) => Task.WhenAll(SendBatches(ct), SendStatuses(ct));
+
+    private async Task SendStatuses(CancellationToken ct)
     {
-        var delay = TimeSpan.Zero; var nextStatus = DateTime.MinValue;
+        var failed = false;
+        while (!ct.IsCancellationRequested)
+        {
+            try { await SendStatus(ct); if (failed) log.LogInformation("Status agenta znowu dociera do serwera."); failed = false; }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+            catch (Exception ex) { if (!failed) log.LogWarning("Nie udało się wysłać statusu agenta: {Error}", ex.GetBaseException().Message); failed = true; }
+            try { await Task.Delay(TimeSpan.FromMinutes(1), ct); } catch (OperationCanceledException) { return; }
+        }
+    }
+
+    private async Task SendBatches(CancellationToken ct)
+    {
+        var delay = TimeSpan.Zero;
         while (!ct.IsCancellationRequested)
         {
             try
             {
-                if (DateTime.UtcNow >= nextStatus) { await SendStatus(ct); nextStatus = DateTime.UtcNow.AddMinutes(1); }
                 if (spool.Oldest() is { } f) await SendBatch(f, ct);
                 else await Task.Delay(1000, ct);
                 if (_offline) { _offline = false; log.LogInformation("Połączenie z serwerem wróciło, wysyłam kolejkę."); }
@@ -75,7 +90,8 @@ public sealed class SendWorker(Spool spool, Collector collector, HttpClient http
         Spool.Complete(file);
     }
 
-    private DateTime? CertificateExpires() { try { return Net.MachineCertificate(string.IsNullOrEmpty(o.Value.CertificateName) ? Net.MachineName() : o.Value.CertificateName).NotAfter.ToUniversalTime(); } catch (InvalidOperationException) { return null; } }
+    private DateTime? CertificateExpires() { try { return Net.MachineCertificate(string.IsNullOrEmpty(o.Value.CertificateName) ? Net.MachineName() : o.Value.CertificateName).NotAfter.ToUniversalTime(); } catch (Exception ex) when (ex is InvalidOperationException or CryptographicException) { return null; } }
+    private static string? LogonCertificates() { try { return JsonSerializer.Serialize(Net.LogonCertificates(), Json.Options); } catch (CryptographicException) { return null; } }
 
     private async Task SendStatus(CancellationToken ct)
     {
@@ -83,7 +99,7 @@ public sealed class SendWorker(Spool spool, Collector collector, HttpClient http
         using var r = await http.PostAsJsonAsync(new Uri(o.Value.ServerUrl, "api/ingest/status"), new AgentStatus
         {
             Agent = Net.MachineName(), Version = Version, SentAt = DateTime.UtcNow, Position = s.Position, LastEventTime = s.LastEventTime,
-            QueuedBatches = count, QueuedBytes = bytes, MissingEvents = s.Missing, RejectedEvents = s.Rejected, CertificateExpires = CertificateExpires(), Certificates = JsonSerializer.Serialize(Net.LogonCertificates(), Json.Options),
+            QueuedBatches = count, QueuedBytes = bytes, MissingEvents = s.Missing, RejectedEvents = s.Rejected + spool.RejectedEvents, CertificateExpires = CertificateExpires(), Certificates = LogonCertificates(),
         }, Json.Options, ct);
         r.EnsureSuccessStatusCode();
     }

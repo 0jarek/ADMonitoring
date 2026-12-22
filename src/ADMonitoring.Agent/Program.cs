@@ -18,7 +18,7 @@ b.Services.AddSingleton(s =>
     return new HttpClient(new SocketsHttpHandler
     {
         // certyfikat wybierany przy każdym połączeniu, więc odnowienie nie wymaga restartu usługi
-        SslOptions = new SslClientAuthenticationOptions { LocalCertificateSelectionCallback = (_, _, _, _, _) => Net.MachineCertificate(name) },
+        SslOptions = new SslClientAuthenticationOptions { LocalCertificateSelectionCallback = (_, _, _, _, _) => Net.MachineCertificate(name), CertificateRevocationCheckMode = o.CheckCertificateRevocation ? System.Security.Cryptography.X509Certificates.X509RevocationMode.Online : System.Security.Cryptography.X509Certificates.X509RevocationMode.NoCheck },
         PooledConnectionLifetime = TimeSpan.FromMinutes(10),
     }) { Timeout = TimeSpan.FromMinutes(2) };
 });
