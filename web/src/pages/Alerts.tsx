@@ -10,7 +10,9 @@ import { Drawer, Err, n, Sev, State, Time } from '../ui';
 export function alertLink(a: Alert) {
   const q = JSON.parse(a.query) as Record<string, string>; const { from, to, domain, ...rest } = q;
   const page = rest._page === 'files' ? '/pliki' : '/zdarzenia'; delete rest._page;
-  return page + qs({ ...rest, d: domain, t: 'c', f: from ?? new Date(+new Date(a.firstEvent) - 3600e3).toISOString(), u: to ?? new Date(+new Date(a.lastEvent) + 3600e3).toISOString() });
+  // alert mógł urosnąć po zapisaniu zakresu
+  const until = to && +new Date(to) <= +new Date(a.lastEvent) ? new Date(+new Date(a.lastEvent) + 1000).toISOString() : to;
+  return page + qs({ ...rest, d: domain, t: 'c', f: from ?? new Date(+new Date(a.firstEvent) - 3600e3).toISOString(), u: until ?? new Date(+new Date(a.lastEvent) + 3600e3).toISOString() });
 }
 
 export function Alerts() {

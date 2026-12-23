@@ -147,5 +147,8 @@ public abstract partial class StoreContract
         await s.Ingest.InsertAsync(Batch(151, 100, Jan, FileActions.Modified, 10), default); var a = Assert.Single(await Alerts(s, T0.AddMinutes(20))); Assert.Equal(("files_mass_change", "critical", 250), (a.Rule, a.Severity, a.EventCount));   // nowy silnik = po restarcie usługi
         await s.Ingest.InsertAsync(Batch(251, 50, Jan, FileActions.Deleted, 10), default); a = Assert.Single(await Alerts(s, T0.AddMinutes(20), engine)); Assert.Equal(300, a.EventCount); Assert.Contains("300", a.Title);
         Assert.Single(await Alerts(s, T0.AddMinutes(21), engine));
+        // druga fala po 9 minutach, tuż po restarcie usługi: osobny alert, a pierwszy bez zmian
+        await s.Ingest.InsertAsync([.. Enumerable.Range(6000, 220).Select(i => F(i, FileActions.Deleted, $@"D:\Dane\{i}.txt", T0.AddMinutes(9).AddSeconds((i - 6000) / 10.0), Jan))], default);
+        var two = (await Alerts(s, T0.AddMinutes(21))).OrderBy(x => x.FirstEvent).ToList(); Assert.Equal([300L, 220L], two.Select(x => (long)x.EventCount)); Assert.Equal(T0.AddMinutes(9), two[1].FirstEvent);
     }
 }

@@ -129,7 +129,8 @@ public sealed class FileAlertEngine(IPanelStore store, FileFeature feature, AdLo
             {
                 seen[l[b].Path] = seen.GetValueOrDefault(l[b].Path) + 1;
                 while (l[b].Time - l[a].Time > TimeSpan.FromMinutes(c.Minutes)) { if (--seen[l[a].Path] == 0) seen.Remove(l[a].Path); a++; }
-                if (seen.Count >= c.Threshold) { start ??= l[a].Time; last = l[b].Time; }
+                // okno zaczęte po końcu poprzedniej serii to nowa seria, nie dalszy ciąg
+                if (seen.Count >= c.Threshold) { if (start is null || l[a].Time > last) start = l[a].Time; last = l[b].Time; }
             }
             if (start is null || last < g.Min(e => e.Time)) continue;       // próg przekroczyły tylko operacje z wcześniejszego przebiegu
             if (_series.TryGetValue(key, out var s) && start <= s.Last.AddMinutes(c.Minutes)) start = s.Start;
