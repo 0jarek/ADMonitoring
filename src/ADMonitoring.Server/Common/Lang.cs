@@ -17,21 +17,4 @@ public static class Lang
         string.Equals(http.Request.Headers["X-Lang"], "en", StringComparison.OrdinalIgnoreCase) || string.Equals(http.Request.Query["lang"], "en", StringComparison.OrdinalIgnoreCase);
 
     public static IResult Error(this HttpContext http, int status, Txt message) => Results.Json(new { error = message.For(http.En()) }, statusCode: status);
-
-    // komunikaty z bazy i z walidacji wniosków powstają po polsku; tu ich odpowiedniki
-    private static readonly Dictionary<string, string> Known = new(StringComparer.Ordinal)
-    {
-        ["podaj uzasadnienie"] = "give a reason",
-        ["wniosek nie czeka na decyzję"] = "the request is not awaiting a decision",
-        ["wniosek musi zatwierdzić inny administrator"] = "the request must be approved by another administrator",
-        ["okres musi mieć od 1 do 1200 miesięcy"] = "the period must be between 1 and 1200 months",
-        ["archiwizacja musi następować przed usunięciem"] = "archiving must come before deletion",
-        ["bieżącego miesiąca nie można usunąć"] = "the current month cannot be deleted",
-    };
-    public static string Translate(this HttpContext http, string pl)
-    {
-        if (!http.En()) return pl;
-        var core = pl.StartsWith("ADMonitoring: ", StringComparison.Ordinal) ? pl[14..] : pl;
-        return Known.TryGetValue(core, out var en) ? en : pl;
-    }
 }

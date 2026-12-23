@@ -23,6 +23,14 @@ public static class StorageSetup
 
     public static IIngestStore Ingest(IConfiguration c) => Read(c) switch { ("postgres", var m, _) => new PostgresIngestStore(Pg(m, "admon_ingest")), ("sqlserver", var m, _) => new SqlServerIngestStore(Ms(m, "admon_ingest")), var (p, _, _) => throw Unknown(p) };
     public static IPanelStore Panel(IConfiguration c) => Read(c) switch { ("postgres", var m, var a) => PostgresDialect.CreatePanelStore(Pg(m, "admon_panel", 6), Pg(a, "admon_panel")), ("sqlserver", var m, var a) => SqlServerDialect.CreatePanelStore(Ms(m, "admon_panel"), Ms(a, "admon_panel")), var (p, _, _) => throw Unknown(p) };
+    /// <summary>Polecenie purge. PostgreSQL: rola admon_purge z hasłem. SQL Server: login z hasłem albo bieżące konto Windows (user = null).</summary>
+    public static IPurgeStore Purge(IConfiguration c, string? user, string? password)
+    {
+        string Sql(string cs) { var b = new SqlConnectionStringBuilder(Ms(cs, "admon_purge")) { Pooling = false }; if (user is not null) { b.IntegratedSecurity = false; b.UserID = user; b.Password = password; } return b.ConnectionString; }
+        NpgsqlDataSource Purger(string cs) => NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(cs) { Username = "admon_purge", Password = password, ApplicationName = "admon_purge" });
+        return Read(c) switch { ("postgres", var m, var a) => new PostgresPurgeStore(Purger(m), Purger(a)), ("sqlserver", var m, var a) => new SqlServerPurgeStore(Sql(m), Sql(a)), var (p, _, _) => throw Unknown(p) };
+    }
+    public static bool IsPostgres(IConfiguration c) => Read(c).Provider == "postgres";
     public static IMaintenanceStore Maintenance(IConfiguration c) => Read(c) switch { ("postgres", var m, var a) => new PostgresMaintenanceStore(Pg(m, "admon_owner"), Pg(a, "admon_owner")), ("sqlserver", var m, var a) => new SqlServerMaintenanceStore(Ms(m, "admon_owner"), Ms(a, "admon_owner")), var (p, _, _) => throw Unknown(p) };
 }
 

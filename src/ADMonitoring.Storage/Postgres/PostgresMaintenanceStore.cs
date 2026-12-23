@@ -10,16 +10,20 @@ public sealed class PostgresMaintenanceStore(NpgsqlDataSource main, NpgsqlDataSo
     private const long Lock = 280382164814;
     static PostgresMaintenanceStore() => DapperSetup.Apply();
 
-    public async Task InitializeAsync(bool fourEyes, RetentionPolicy policy, CancellationToken ct)
+    public async Task InitializeAsync(RetentionPolicy policy, CancellationToken ct)
     {
         var from = await Migrate(main, "postgres/0", SchemaVersion.Main, ct);
         await Migrate(archive, "postgres/archive-", SchemaVersion.Archive, ct);
         await using var c = await main.OpenConnectionAsync(ct);
-        // wartość z instalacji: kolejne uruchomienia z inną konfiguracją niczego nie zmienią
-        await c.ExecuteAsync("INSERT INTO install_settings (key, value) VALUES ('four_eyes', @v) ON CONFLICT DO NOTHING", new { v = fourEyes ? "on" : "off" });
         if (await c.ExecuteAsync("INSERT INTO retention_policy (id, archive_after_months, delete_after_months, updated_at) VALUES (1, @ArchiveAfterMonths, @DeleteAfterMonths, now()) ON CONFLICT DO NOTHING", policy) > 0)
-            await LogAsync("install", $"schemat {from}->{SchemaVersion.Main}, dwóch administratorów: {(fourEyes ? "tak" : "NIE")}, archiwum po {policy.ArchiveAfterMonths?.ToString() ?? "-"} mies., usunięcie po {policy.DeleteAfterMonths?.ToString() ?? "-"} mies.", null, ct);
-        else if (from < SchemaVersion.Main) await LogAsync("migrate", $"schemat {from}->{SchemaVersion.Main}", null, ct);
+            await LogAsync("install", $"schemat {from}->{SchemaVersion.Main}, archiwum po {policy.ArchiveAfterMonths?.ToString() ?? "-"} mies., usunięcie po {policy.DeleteAfterMonths?.ToString() ?? "-"} mies.", ct);
+        else if (from < SchemaVersion.Main) await LogAsync("migrate", $"schemat {from}->{SchemaVersion.Main}", ct);
+        foreach (var (db, extra) in new[] { (main, ", admon_set_policy(integer, integer) TO admon_purge; GRANT SELECT ON retention_policy TO admon_purge; GRANT SELECT, INSERT, UPDATE ON maintenance_log"), (archive, "") })
+        {
+            // rolę zakłada osobno haslo-czyszczenia.ps1; UPDATE tylko dla LOCK TABLE, zmianę wpisu i tak blokuje wyzwalacz
+            await using var g = await db.OpenConnectionAsync(ct);
+            await g.ExecuteAsync($"DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'admon_purge') THEN EXECUTE format('GRANT CONNECT ON DATABASE %I TO admon_purge', current_database()); GRANT USAGE ON SCHEMA public TO admon_purge; GRANT EXECUTE ON FUNCTION admon_purge_months(), admon_purge_month(date){extra} TO admon_purge; END IF; END $$");
+        }
     }
 
     private static async Task<int> Migrate(NpgsqlDataSource db, string prefix, int target, CancellationToken ct)
@@ -40,8 +44,6 @@ public sealed class PostgresMaintenanceStore(NpgsqlDataSource main, NpgsqlDataSo
         return current;
     }
 
-    public async Task<bool> FourEyesAsync(CancellationToken ct) { await using var c = await main.OpenConnectionAsync(ct); return await c.ExecuteScalarAsync<string>("SELECT value FROM install_settings WHERE key = 'four_eyes'") != "off"; }
-
     public async Task EnsurePartitionAsync(DateOnly month, CancellationToken ct)
     {
         await using var cmd = main.CreateCommand("SELECT admon_ensure_partition($1)"); cmd.Parameters.Add(new() { Value = month });
@@ -49,12 +51,6 @@ public sealed class PostgresMaintenanceStore(NpgsqlDataSource main, NpgsqlDataSo
     }
 
     public async Task<RetentionPolicy> PolicyAsync(CancellationToken ct) { await using var c = await main.OpenConnectionAsync(ct); return await c.QuerySingleAsync<RetentionPolicy>("SELECT archive_after_months, delete_after_months FROM retention_policy"); }
-
-    public async Task SetPolicyAsync(RetentionPolicy p, string? requestId, CancellationToken ct)
-    {
-        await using var c = await main.OpenConnectionAsync(ct);
-        await c.ExecuteAsync("UPDATE retention_policy SET archive_after_months = @ArchiveAfterMonths, delete_after_months = @DeleteAfterMonths, updated_at = now(), request_id = @requestId", new { p.ArchiveAfterMonths, p.DeleteAfterMonths, requestId });
-    }
 
     public async Task<IReadOnlyList<DateOnly>> MonthsAsync(bool inArchive, CancellationToken ct)
     {
@@ -90,27 +86,33 @@ public sealed class PostgresMaintenanceStore(NpgsqlDataSource main, NpgsqlDataSo
         return count;
     }
 
-    public async Task<long> DropMonthAsync(DateOnly month, bool inArchive, CancellationToken ct)
-    {
-        await using var c = await (inArchive ? archive : main).OpenConnectionAsync(ct); await using var tx = await c.BeginTransactionAsync(ct);
-        var n = await c.ExecuteScalarAsync<long>($"SELECT count(*) FROM {Part(month)}", commandTimeout: 0);
-        await c.ExecuteAsync($"DROP TABLE {Part(month)}"); await tx.CommitAsync(ct);
-        return n;
-    }
+    public Task LogAsync(string operation, string details, CancellationToken ct) => WriteLogAsync(main, operation, details, ct);
 
-    public async Task<IReadOnlyList<MaintenanceRequest>> ApprovedRequestsAsync(CancellationToken ct) { await using var c = await main.OpenConnectionAsync(ct); return (await c.QueryAsync<MaintenanceRequest>("SELECT * FROM maintenance_requests WHERE status = 'approved' ORDER BY requested_at")).AsList(); }
-    public async Task FinishRequestAsync(string id, bool ok, string result, CancellationToken ct) { await using var c = await main.OpenConnectionAsync(ct); await c.ExecuteAsync("UPDATE maintenance_requests SET status = @s, result = @result, finished_at = now() WHERE id = @id AND status = 'approved'", new { id, s = ok ? "executed" : "failed", result }); }
-    public async Task<int> ExpireRequestsAsync(CancellationToken ct) { await using var c = await main.OpenConnectionAsync(ct); return await c.ExecuteAsync("UPDATE maintenance_requests SET status = 'expired', finished_at = now() WHERE status = 'pending' AND expires_at < now()"); }
-
-    public async Task LogAsync(string operation, string details, string? requestId, CancellationToken ct)
+    internal static async Task WriteLogAsync(NpgsqlDataSource db, string operation, string details, CancellationToken ct)
     {
-        await using var c = await main.OpenConnectionAsync(ct); await using var tx = await c.BeginTransactionAsync(ct);
+        await using var c = await db.OpenConnectionAsync(ct); await using var tx = await c.BeginTransactionAsync(ct);
         await c.ExecuteAsync("LOCK TABLE maintenance_log IN EXCLUSIVE MODE");
         var last = await c.QueryFirstOrDefaultAsync<(long Id, string Hash)>("SELECT id, hash FROM maintenance_log ORDER BY id DESC LIMIT 1");
         var now = new DateTime(DateTime.UtcNow.Ticks / 10 * 10, DateTimeKind.Utc);      // baza trzyma mikrosekundy
         var (id, prev) = (last.Id + 1, last.Hash ?? "");
-        await c.ExecuteAsync("INSERT INTO maintenance_log (id, time, operation, details, request_id, previous_hash, hash) VALUES (@id, @now, @operation, @details, @requestId, @prev, @hash)",
-            new { id, now, operation, details, requestId, prev, hash = LogChain.Hash(id, now, operation, details, requestId, prev) });
+        await c.ExecuteAsync("INSERT INTO maintenance_log (id, time, operation, details, previous_hash, hash) VALUES (@id, @now, @operation, @details, @prev, @hash)",
+            new { id, now, operation, details, prev, hash = LogChain.Hash(id, now, operation, details, null, prev) });
         await tx.CommitAsync(ct);
     }
+}
+
+/// <summary>Polecenie „purge” na roli admon_purge: może tylko policzyć i usunąć całe miesiące, zmienić politykę i dopisać do dziennika.</summary>
+public sealed class PostgresPurgeStore(NpgsqlDataSource main, NpgsqlDataSource archive) : IPurgeStore
+{
+    static PostgresPurgeStore() => DapperSetup.Apply();
+    private NpgsqlDataSource Db(bool inArchive) => inArchive ? archive : main;
+    public async Task<RetentionPolicy> PolicyAsync(CancellationToken ct) { await using var c = await main.OpenConnectionAsync(ct); return await c.QuerySingleAsync<RetentionPolicy>("SELECT archive_after_months, delete_after_months FROM retention_policy"); }
+    public async Task SetPolicyAsync(RetentionPolicy p, CancellationToken ct) { await using var c = await main.OpenConnectionAsync(ct); await c.ExecuteAsync("SELECT admon_set_policy(@ArchiveAfterMonths, @DeleteAfterMonths)", p); }
+    public async Task<IReadOnlyList<MonthCount>> MonthsAsync(bool inArchive, CancellationToken ct) { await using var c = await Db(inArchive).OpenConnectionAsync(ct); return [.. (await c.QueryAsync<(DateTime M, long N)>("SELECT month::timestamp, events FROM admon_purge_months() ORDER BY 1", commandTimeout: 0)).Select(x => new MonthCount(DateOnly.FromDateTime(x.M), x.N))]; }
+    public async Task<long> DropMonthAsync(DateOnly month, bool inArchive, CancellationToken ct)
+    {
+        await using var cmd = Db(inArchive).CreateCommand("SELECT admon_purge_month($1)"); cmd.CommandTimeout = 0; cmd.Parameters.Add(new() { Value = month });
+        return (long)(await cmd.ExecuteScalarAsync(ct))!;
+    }
+    public Task LogAsync(string operation, string details, CancellationToken ct) => PostgresMaintenanceStore.WriteLogAsync(main, operation, details, ct);
 }

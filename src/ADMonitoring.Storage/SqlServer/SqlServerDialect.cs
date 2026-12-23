@@ -13,8 +13,6 @@ public sealed class SqlServerDialect : ISqlDialect
     public string In(string c, string p) => $"{c} IN (SELECT v COLLATE DATABASE_DEFAULT FROM OPENJSON({p}) WITH (v nvarchar(4000) '$'))";
     public object List<T>(IReadOnlyCollection<T> v) => System.Text.Json.JsonSerializer.Serialize(v);
     public string Bucket(string c, bool daily) => daily ? $"DATEADD(day, DATEDIFF(day, 0, {c}), 0)" : $"DATEADD(hour, DATEDIFF(hour, 0, {c}), 0)";
-    public string Call(string f, string p) => $"EXEC {f} {p}";
-    public string? BusinessError(DbException ex) => ex is SqlException { Number: 51000 } e ? e.Message.Replace("ADMonitoring: ", "") : null;
 
     public static IPanelStore CreatePanelStore(string main, string? archive) =>
         new SqlPanelStore(SqlClientFactory.Instance.CreateDataSource(main), archive is null ? null : SqlClientFactory.Instance.CreateDataSource(archive), new SqlServerDialect()) { TextType = "nvarchar(max)" };

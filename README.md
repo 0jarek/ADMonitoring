@@ -21,10 +21,10 @@ W skrócie: dwa serwery (WEC z agentem i serwer aplikacji z bazą), jedno Enterp
 ## Dokumentacja
 | | |
 |---|---|
-| [Jak to działa](docs/architektura.md) | diagramy: przepływ eventów, połączenia i konta, prawa w bazie, logowanie, dwóch administratorów |
+| [Jak to działa](docs/architektura.md) | diagramy: przepływ eventów, połączenia i konta, prawa w bazie, logowanie, usuwanie danych |
 | [Instrukcja panelu](docs/instrukcja.md) | co gdzie jest, ustawienia języka i daty, obsługa alertów, własne alerty (zmiana grupy, konta, OU, logowanie, z wybranego zdarzenia), kopiowanie eventów z anonimizacją, śledztwo, role, retencja |
 | [Wdrożenie](docs/instalacja.md) | wymagania, ruch sieciowy, konta i uprawnienia, instalacja krok po kroku, diagnostyka |
-| [Bezpieczeństwo](docs/bezpieczenstwo.md) | zasady kont, łącza, niezmienność, dwóch administratorów, przed czym to **nie** chroni |
+| [Bezpieczeństwo](docs/bezpieczenstwo.md) | zasady kont, łącza, niezmienność, usuwanie danych, przed czym to **nie** chroni |
 | [Projekt](docs/projekt.md) | budowa, decyzje, ograniczenia, dalsze kroki |
 | [Nowy silnik bazy](docs/nowy-silnik-bazy.md) | jak dodać kolejny obok PostgreSQL i SQL Servera |
 | [Odczyt z WEC na Server 2025](docs/odczyt-wec.md) | dlaczego czytamy bez filtra |

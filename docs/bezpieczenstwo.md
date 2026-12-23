@@ -3,7 +3,7 @@
 ## Konta
 Każda usługa ma własne konto i tylko te prawa, których używa. Żadne nie jest administratorem serwera ani domeny. Nie ma relacji zaufania między domenami, a w konfiguracji nie ma żadnego hasła.
 
-Pełna lista kont, ich praw w Windows, w bazie i w AD jest w [Wdrożenie: konta i uprawnienia](instalacja.md#4-konta-i-uprawnienia). W skrócie: agent nie ma dostępu do bazy, odbiór tylko dopisuje eventy, panel tylko je czyta, a usuwać całe miesiące może wyłącznie utrzymanie.
+Pełna lista kont, ich praw w Windows, w bazie i w AD jest w [Wdrożenie: konta i uprawnienia](instalacja.md#4-konta-i-uprawnienia). W skrócie: agent nie ma dostępu do bazy, odbiór tylko dopisuje eventy, panel tylko je czyta, a usuwa dane tylko człowiek, poleceniem na serwerze i z osobnym hasłem do bazy.
 
 Prawa wymusza baza, nie aplikacja. Pilnują tego testy wykonywane na obu silnikach.
 
@@ -24,17 +24,19 @@ Wszystkie porty i kierunki: [Wdrożenie: ruch sieciowy](instalacja.md#3-ruch-sie
 
 ## Niezmienność i usuwanie
 - Zapisanego eventu nikt nie zmieni ani nie usunie pojedynczo, także konto utrzymania.
-- Utrzymanie wykonuje tylko zdefiniowane operacje: aktualizacja schematu, partycje, archiwizacja i usunięcie miesiąca zgodnie z polityką, wykonanie zatwierdzonego wniosku.
+- Utrzymanie wykonuje tylko zdefiniowane operacje: aktualizacja schematu, partycje, archiwizacja. Na stałe nie usuwa niczego.
 - Przed usunięciem z głównej bazy archiwizacja sprawdza, czy w archiwum jest każdy event z identycznym XML.
 - Każda operacja trafia do dziennika utrzymania. Wpis zawiera skrót poprzedniego, więc usunięcie lub poprawienie wpisu widać w panelu. Kopia idzie do dziennika Windows.
-- Działania użytkowników panelu (logowania, odmowy, eksport, role, reguły, wnioski) są w osobnym dzienniku, też tylko do dopisywania.
+- Działania użytkowników panelu (logowania, odmowy, eksport, role, reguły, powiadomienia, raporty) są w osobnym dzienniku, też tylko do dopisywania.
 
-### Dwóch administratorów
-Zmiana polityki retencji i usunięcie danych wcześniej, niż mówi polityka, wymagają wniosku z uzasadnieniem i zatwierdzenia przez **inną** osobę z `ADMonitoring-Admins` w ciągu 7 dni. Że to druga osoba, sprawdza baza. Przed wykonaniem usługa utrzymania sprawdza w AD, czy obie osoby nadal są w tej grupie.
+### Usuwanie danych
+Dane usuwa i politykę retencji zmienia wyłącznie polecenie `ADMonitoring.Server.exe purge`, uruchamiane ręcznie na serwerze. Potrzebne są naraz:
+- prawa administratora na serwerze ADMonitoring (tylko on może uruchomić program z tego katalogu),
+- hasło roli `admon_purge`, której nie używa żadna usługa. Na PostgreSQL można się nią zalogować tylko z tego serwera.
 
-Zatwierdzony wniosek czeka 24 godziny (`Maintenance:ExecutionDelayHours`). Usługa utrzymania zapisuje to od razu w swoim dzienniku i w dzienniku Windows, a każda osoba z `ADMonitoring-Admins` może w tym czasie wniosek cofnąć.
+Rola `admon_purge` nie czyta eventów. Może jedynie wywołać funkcje bazy: policzyć miesiące, usunąć cały miesiąc (nigdy bieżący) i zmienić politykę. Każde użycie z powodem i nazwą konta trafia do dziennika utrzymania i dziennika Windows, przed usunięciem.
 
-Rola „administrator” nadana w panelu nie wystarcza. Wyłączenie zasady jest możliwe tylko przy pierwszej instalacji i zapisuje się na stałe.
+Aby usunięcie wymagało dwóch osób, hasło `admon_purge` powinien znać ktoś inny niż administrator serwera.
 
 ## Przed czym to nie chroni
 To ważne przy ocenie, ile warte są dane jako dowód.
@@ -44,10 +46,10 @@ Kto ma prawa administratora na serwerze aplikacji (także Domain Admin jego dome
 
 Co pomaga: ograniczenie liczby administratorów serwera aplikacji i traktowanie go jak kontrolera domeny, kopie zapasowe poza zasięgiem tych osób, wysyłanie kopii eventów do niezależnego systemu. W dzienniku WEC zostają też oryginały z ostatnich 30 dni, na innym serwerze i w innej domenie.
 
-Na SQL Serverze konto utrzymania ma dodatkowo możliwość `TRUNCATE`, której wyzwalacz nie zablokuje.
+Konto utrzymania jest właścicielem bazy, więc kto je przejmie, też może skasować całe tabele. To samo potrafi administrator bazy. Tego ryzyka nie da się usunąć w tej samej bazie; pomaga tylko kopia poza nią.
 
 ### Przejęty panel
-O tym, kto składa i kto zatwierdza wniosek, baza dowiaduje się od panelu. Kto przejmie konto usługi panelu, może podać dwóch prawdziwych administratorów i sam zatwierdzić usunięcie danych. Zasada dwóch osób tego nie wykryje. Zostaje 24 godziny na reakcję: wpis usługi utrzymania w dzienniku Windows `<SERWER>` (źródło `ADMonitoringMaintenance`, identyfikator 1000) powstaje poza panelem. Warto przesyłać go na WEC lub do innego systemu i ustawić na nim powiadomienie. Przejęty panel nie cofnie wniosku za administratora, więc wtedy trzeba zatrzymać usługę `ADMonitoringMaintenance`.
+Panel nie ma żadnej drogi do usunięcia ani zmiany eventów, także z uprawnieniami administratora. Kto go przejmie, może jednak czytać wszystkie dane, zmieniać reguły, zamykać alerty i wyłączyć powiadomienia. Zmiany zapisuje dziennik panelu, którego panel nie może poprawić, ale przejęty panel może go pominąć.
 
 ### Jedna osoba z dwoma kontami
 Zasada dwóch osób porównuje konta, nie ludzi. Kto może dopisać konto do `ADMonitoring-Admins`, obejdzie ją drugim kontem. Takie dopisanie jest zdarzeniem w AD i samo trafia do bazy.

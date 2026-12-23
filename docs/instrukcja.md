@@ -132,11 +132,23 @@ Do panelu wpuszcza członkostwo w `ADMonitoring` albo `ADMonitoring-Admins`. Na 
 | Odczyt | przeglądać i wyszukiwać |
 | Audytor | dodatkowo oryginalny XML i eksport CSV |
 | Operator | dodatkowo obsługa alertów |
-| Administrator | wszystko we wszystkich domenach, poza wnioskami o retencję |
+| Administrator | wszystko we wszystkich domenach, poza synchronizacją katalogu i powiadomieniami |
 
 Przy kilku grupach liczy się najwyższa rola w danej domenie. Członkowie `ADMonitoring-Admins` mają zawsze pełne prawa. Po instalacji grupa `ADMonitoring` ma odczyt wszystkich domen; ten wpis można odebrać.
 
 ## Retencja i usuwanie
-Domyślnie po roku dane idą do archiwum, po dwóch latach są usuwane. Puste pole oznacza „nigdy”. Dane odchodzą całymi miesiącami.
+Domyślnie po roku dane same przechodzą do archiwum, całymi miesiącami. W panelu widać je dalej.
 
-Zmiana polityki i usunięcie danych wcześniej wymagają dwóch osób: jedna składa wniosek z uzasadnieniem, druga z `ADMonitoring-Admins` go zatwierdza. Wniosek wygasa po 7 dniach, a zatwierdzony wykonuje się w ciągu około minuty. **Usunięcia nie da się cofnąć.**
+Po dwóch latach miesiąc jest „po okresie przechowywania”, ale **sam się nie usuwa**. Dane usuwa administrator serwera, w wierszu polecenia administratora na serwerze ADMonitoring i z hasłem `admon_purge`:
+```
+cd D:\ADMonitoring\server
+.\ADMonitoring.Server.exe purge list
+.\ADMonitoring.Server.exe purge delete --by-policy --reason "porządki roczne"
+.\ADMonitoring.Server.exe purge delete --before 2025-01 --reason "decyzja nr 12"
+.\ADMonitoring.Server.exe purge policy --archive 12 --keep 36 --reason "nowa polityka"
+```
+- `list` pokazuje miesiące i liczbę eventów, niczego nie zmienia.
+- `delete` pokazuje, co zniknie, i czeka na przepisanie liczby eventów. Bieżącego miesiąca nie usunie. **Usunięcia nie da się cofnąć.**
+- `policy` zmienia okresy; `never` oznacza „nigdy”.
+
+W panelu, w **Administracja > Retencja i usuwanie**, widać politykę, liczbę miesięcy po okresie i dziennik, w którym każde usunięcie zostaje na stałe.

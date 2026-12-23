@@ -30,7 +30,7 @@ Plik `appsettings.json` w paczkach ma tylko wartości przykładowe. Ustawienia i
 | Audyt na kontrolerach | logowania, zarządzanie kontami i grupami, zmiany w usłudze katalogowej (eventy 5136-5141) oraz SACL na katalogu. Bez SACL nie ma zmian atrybutów, GPO ani uprawnień |
 | DNS | `<WEC>` rozwiązuje nazwy kontrolerów monitorowanych domen (jeśli działa synchronizacja katalogu) i nazwę `<SERWER>`; stacje rozwiązują nazwę `<SERWER>` |
 | Przeglądarki | Edge lub Chrome; dla logowania bez hasła (SSO) adres panelu w `AuthServerAllowlist` (krok 5.8) |
-| Ludzie | co najmniej **dwie** osoby w grupie administratorów panelu, bo zmianę retencji zatwierdza druga osoba |
+| Ludzie | administrator serwera oraz osoba przechowująca hasło do usuwania danych, najlepiej ktoś inny |
 
 Serwery nie potrzebują instalowania .NET, paczki zawierają własny. Do budowania paczek potrzebne są .NET SDK 10 i Node.js.
 
@@ -140,8 +140,8 @@ Wszystkie w `<DOMENA_UŻ>`, hasło pobiera tylko komputer `<SERWER>`.
 | Konto | Usługa | Uprawnienia w Windows | Uprawnienia w bazie | Uprawnienia w AD |
 |---|---|---|---|---|
 | `gmsa-admoning$` | `ADMonitoringIngest` (odbiór) | logowanie jako usługa; odczyt programu; odczyt klucza certyfikatu `<SERWER>` | rola `admon_ingest`: **tylko dopisuje** eventy; zapisuje stan agenta i kopię katalogu; z ustawień panelu widzi tylko konfigurację synchronizacji. Nie czyta eventów, nie zmienia ich i nie usuwa | brak |
-| `gmsa-admon$` | `ADMonitoringPanel` (panel) | logowanie jako usługa; odczyt programu; zapis do `D:\ADMonitoring\panel-data` (klucze sesji); odczyt klucza certyfikatu | rola `admon_panel`: **tylko czyta** eventy i archiwum; zapisuje tabele panelu (role, alerty, notatki, ustawienia, zapisane wyszukiwania, dziennik panelu); wnioski o retencję tylko przez funkcje bazy | odczyt jak zwykły użytkownik; SPN `HTTP/<SERWER>` dla SSO |
-| `gmsa-admonmnt$` | `ADMonitoringMaintenance` (utrzymanie) | logowanie jako usługa; odczyt programu | rola `admon_owner`: właściciel baz; jako jedyne zmienia schemat, przenosi miesiące do archiwum i usuwa całe miesiące. Pojedynczego eventu nie zmieni ani nie usunie (blokuje to wyzwalacz) | odczyt jak zwykły użytkownik |
+| `gmsa-admon$` | `ADMonitoringPanel` (panel) | logowanie jako usługa; odczyt programu; zapis do `D:\ADMonitoring\panel-data` (klucze sesji); odczyt klucza certyfikatu | rola `admon_panel`: **tylko czyta** eventy i archiwum; zapisuje tabele panelu (role, alerty, notatki, ustawienia, zapisane wyszukiwania, dziennik panelu) | odczyt jak zwykły użytkownik; SPN `HTTP/<SERWER>` dla SSO |
+| `gmsa-admonmnt$` | `ADMonitoringMaintenance` (utrzymanie) | logowanie jako usługa; odczyt programu | rola `admon_owner`: właściciel baz; jako jedyne zmienia schemat, przenosi miesiące do archiwum. Pojedynczego eventu nie zmieni ani nie usunie (blokuje to wyzwalacz) | odczyt jak zwykły użytkownik |
 | `gmsa-admondb$` | `ADMonitoringDB` (PostgreSQL) | logowanie jako usługa; zapis tylko do katalogu danych bazy | uruchamia serwer bazy | SPN `POSTGRES/<SERWER>` dla logowania usług do bazy |
 
 Ręcznie, na kontrolerze `<DOMENA_UŻ>` (to samo robi `ad-gmsa.ps1`):
@@ -158,7 +158,7 @@ Test-ADServiceAccount gmsa-admon
 ```
 (`<NB>` to nazwa NetBIOS `<DOMENA_UŻ>`.) Jeśli domena nie ma klucza KDS: `Add-KdsRootKey -EffectiveImmediately`, a konta zakłada się po 10 godzinach, gdy klucz się zreplikuje.
 
-Role bazy zakłada `install-postgres.ps1`. Do bazy logują się tylko te trzy konta, tylko przez Kerberos (SSPI) i tylko z `<SERWER>`. Superużytkownik `postgres` nie ma wpisu w `pg_hba.conf`, więc nikt się na niego nie zaloguje. Przy SQL Serverze role i prawa są takie same (`sqlserver-bazy.sql`). Prawa wymusza baza, nie aplikacja; sprawdzają to testy na obu silnikach.
+Role bazy zakłada `install-postgres.ps1`. Usługi logują się do bazy tylko przez Kerberos (SSPI) i tylko z `<SERWER>`. Osobna rola `admon_purge` z hasłem służy wyłącznie do ręcznego usuwania danych. Superużytkownik `postgres` nie ma wpisu w `pg_hba.conf`, więc nikt się na niego nie zaloguje. Przy SQL Serverze role i prawa są takie same (`sqlserver-bazy.sql`). Prawa wymusza baza, nie aplikacja; sprawdzają to testy na obu silnikach.
 
 ### 4.3 Konto synchronizacji katalogu (opcjonalne)
 Potrzebne tylko wtedy, gdy synchronizacja jest włączona. Sposób logowania wybiera się w panelu, osobno dla każdej domeny:
@@ -211,7 +211,7 @@ Add-ADGroupMember ADMonitoring-Admins -Members <osoba1>, <osoba2>
 | Grupa | Co daje |
 |---|---|
 | `ADMonitoring` | wejście do panelu. Po instalacji ma rolę Odczyt we wszystkich domenach; przydział można zmienić lub odebrać |
-| `ADMonitoring-Admins` | wejście i zawsze pełne prawa we wszystkich domenach. Tylko jej członkowie składają i zatwierdzają wnioski o retencję i zmieniają synchronizację katalogu. Odebrać te prawa można tylko w AD |
+| `ADMonitoring-Admins` | wejście i zawsze pełne prawa we wszystkich domenach. Tylko jej członkowie zmieniają synchronizację katalogu i powiadomienia. Odebrać te prawa można tylko w AD |
 
 Dalsze prawa nadaje się w panelu (**Administracja > Dostęp**) dowolnej grupie z `<DOMENA_UŻ>`, osobno dla każdej domeny:
 
@@ -220,7 +220,7 @@ Dalsze prawa nadaje się w panelu (**Administracja > Dostęp**) dowolnej grupie 
 | Odczyt | przeglądać i wyszukiwać |
 | Audytor | dodatkowo oryginalny XML eventu i eksport CSV |
 | Operator | dodatkowo obsługa alertów |
-| Administrator | wszystko we wszystkich domenach, poza wnioskami o retencję i zmianą synchronizacji katalogu |
+| Administrator | wszystko we wszystkich domenach, poza zmianą synchronizacji katalogu i powiadomień |
 
 ### 4.6 Uprawnienia potrzebne do instalacji
 | Kto | Gdzie | Do czego |
@@ -305,7 +305,12 @@ Na `<SERWER>`:
 ```
 Skrypt instaluje trzy usługi, nadaje uprawnienia z [4.2](#42-konta-serwera-aplikacji) i otwiera w zaporze 443 dla wszystkich oraz 8443 tylko dla `-AgentIp`.
 
-> **Dwóch administratorów:** domyślnie zmiana retencji i usuwanie danych wymagają dwóch osób. `-NoFourEyes` wyłącza to **tylko przy pierwszej instalacji**. Później nie da się tego zmienić w żadną stronę.
+### Hasło do usuwania danych
+Po zainstalowaniu serwera, raz, na `<SERWER>`:
+```powershell
+.\haslo-czyszczenia.ps1        # losowe hasło, pokazane raz; -Ask: własne
+```
+Skrypt zakłada rolę `admon_purge`; ponowne uruchomienie zmienia hasło. Bez tego kroku nikt nie usunie danych, a reszta działa normalnie. Na SQL Serverze konto zakłada administrator SQL (koniec pliku `sqlserver-bazy.sql`). Użycie: [Instrukcja: retencja i usuwanie](instrukcja.md#retencja-i-usuwanie).
 
 ### 5.7 Agent
 Na `<WEC>`:

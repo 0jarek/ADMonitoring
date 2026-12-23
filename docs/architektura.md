@@ -97,10 +97,10 @@ flowchart LR
     PAN["Panel"] -- "SELECT" --> EV
     PAN -- "zapis" --> PT[("role, alerty,<br/>wyszukiwania")]
     PAN -- "tylko dopisuje" --> PA[("dziennik panelu")]
-    PAN -- "składa wniosek<br/>i decyzję" --> WN[("wnioski")]
-    MNT["Utrzymanie"] -- "całe miesiące:<br/>archiwum, usunięcie" --> EV
+    MNT["Utrzymanie"] -- "całe miesiące:<br/>do archiwum" --> EV
+    PUR["Polecenie purge<br/>człowiek na serwerze, hasło do bazy"] -- "usuwa całe miesiące" --> EV
     MNT -- "dopisuje wpis<br/>ze skrótem poprzedniego" --> ML[("dziennik utrzymania")]
-    MNT -- "wykonuje zatwierdzone" --> WN
+    PUR -- "dopisuje wpis" --> ML
     X["Nikt, także właściciel"] -. "UPDATE i DELETE pojedynczych eventów<br/>oraz wpisów w dziennikach: zablokowane" .-> EV
 ```
 
@@ -113,7 +113,7 @@ flowchart TB
     L -- "formularz: limit prób" --> G
     L -- "NTLM" --> N["odmowa"]
     G{"Członek ADMonitoring<br/>lub ADMonitoring-Admins?"} -- "nie" --> N
-    G -- "ADMonitoring-Admins" --> R["pełne prawa we wszystkich domenach,<br/>wnioski o retencję"]
+    G -- "ADMonitoring-Admins" --> R["pełne prawa we wszystkich domenach,<br/>katalog i powiadomienia"]
     G -- "ADMonitoring" --> P["przydziały z panelu:<br/>grupa AD + rola + domeny"]
     P --> D["najwyższa rola w każdej domenie:<br/>odczyt, audytor, operator, administrator"]
 ```
@@ -122,27 +122,21 @@ flowchart TB
 
 ```mermaid
 sequenceDiagram
-    participant A as Administrator 1
-    participant B as Administrator 2
-    participant PAN as Panel
+    participant A as Administrator serwera
+    participant T as ADMonitoring.Server.exe purge
     participant DB as Baza
-    participant MNT as Utrzymanie
-    participant AD as AD domeny użytkowników
+    participant W as Dziennik Windows
 
-    A->>PAN: wniosek z uzasadnieniem
-    PAN->>DB: zapis wniosku, ważny 7 dni
-    A-xDB: zatwierdzenie własnego wniosku: odrzucone przez bazę
-    B->>PAN: zatwierdzenie
-    PAN->>DB: decyzja innej osoby
-    MNT->>DB: odczyt zatwierdzonych wniosków
-    Note over MNT: 24 godziny na cofnięcie,<br/>wpis w dzienniku Windows
-    MNT->>AD: czy obie osoby nadal są w ADMonitoring-Admins?
-    alt tak
-        MNT->>DB: zmiana polityki albo usunięcie miesięcy
-        MNT->>DB: wpis w dzienniku utrzymania
-    else nie
-        MNT->>DB: wniosek kończy się błędem, nic nie zmienione
+    A->>T: polecenie, powód, hasło admon_purge
+    T->>DB: logowanie tylko z tego serwera
+    T->>A: lista miesięcy i liczba eventów
+    A->>T: potwierdzenie: przepisuje liczbę eventów
+    T->>DB: wpis w dzienniku utrzymania
+    T->>W: ten sam wpis z nazwą konta
+    loop każdy miesiąc, z archiwum i z bazy
+        T->>DB: funkcja usuwająca cały miesiąc
+        T->>DB: ile eventów usunięto
     end
 ```
 
-Bez wniosku utrzymanie wykonuje tylko politykę: po 12 miesiącach przenosi miesiąc do archiwum (najpierw sprawdza, czy w archiwum są wszystkie eventy z identycznym XML), po 24 miesiącach usuwa go. Obie wartości można zmienić, także na „nigdy”.
+Usługa utrzymania sama tylko archiwizuje: po 12 miesiącach przenosi miesiąc do archiwum (najpierw sprawdza, czy są tam wszystkie eventy z identycznym XML). Niczego nie usuwa na stałe. Panel pokazuje, ile miesięcy jest po okresie przechowywania.

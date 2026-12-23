@@ -185,10 +185,7 @@ public interface IPanelStore
     Task<IReadOnlyList<PanelAuditRow>> PanelAuditAsync(long? beforeId, int limit, CancellationToken ct);
 
     Task<RetentionPolicy?> PolicyAsync(CancellationToken ct);
-    Task<bool> FourEyesAsync(CancellationToken ct);
-    Task<IReadOnlyList<MaintenanceRequest>> RequestsAsync(CancellationToken ct);
-    /// <summary>Błąd biznesowy (np. ten sam administrator) jako InvalidOperationException.</summary>
-    Task CreateRequestAsync(string id, string kind, string parameters, string reason, string sid, string name, CancellationToken ct);
-    Task DecideRequestAsync(string id, bool approve, string sid, string name, CancellationToken ct);
+    /// <summary>Najstarszy event w bazie głównej i w archiwum.</summary>
+    Task<DateTime?> OldestEventAsync(CancellationToken ct);
     Task<IReadOnlyList<MaintenanceLogEntry>> MaintenanceLogAsync(CancellationToken ct);
 }

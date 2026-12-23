@@ -6,7 +6,7 @@ namespace ADMonitoring.Server;
 public sealed record AdUser(string Sid, string SamName, string DisplayName, bool Active, HashSet<string> Groups);
 
 /// <summary>Aktualny stan konta i jego grup (także zagnieżdżonych) w domenie logowania. Połączenie Kerberos na koncie usługi.</summary>
-public sealed class AdLookup(AccessOptions o) : IAdminCheck
+public sealed class AdLookup(AccessOptions o)
 {
     private LdapConnection Open()
     {
@@ -40,6 +40,4 @@ public sealed class AdLookup(AccessOptions o) : IAdminCheck
         var esc = name.Replace("\\", "\\5c").Replace("*", "\\2a").Replace("(", "\\28").Replace(")", "\\29");
         return One(c, root, $"(&(objectCategory=group)(sAMAccountName={esc}))", SearchScope.Subtree, "objectSid")?.Attributes["objectSid"]?.GetValues(typeof(byte[])).Cast<byte[]>().Select(b => new SecurityIdentifier(b, 0).Value).FirstOrDefault();
     }
-
-    public Task<bool> IsAdminAsync(string sid, CancellationToken ct) => Task.Run(() => Find(sid) is { Active: true } u && GroupSid(o.AdminGroup) is { } g && u.Groups.Contains(g), ct);
 }

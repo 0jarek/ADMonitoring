@@ -12,17 +12,17 @@ public sealed class PostgresStoreTests : StoreContract
 
     private static async Task Run(string cs, string sql) { await using var d = NpgsqlDataSource.Create(cs); await using var c = d.CreateCommand(sql); await c.ExecuteNonQueryAsync(); }
 
-    protected override async Task<Stores> Create(bool fourEyes = true)
+    protected override async Task<Stores> Create()
     {
         var cs = Environment.GetEnvironmentVariable("ADMON_TEST_POSTGRES"); Skip.If(cs is null, "brak ADMON_TEST_POSTGRES (zob. tests/run.sh)");
-        await Roles.WaitAsync(); try { if (!_roles) { await Run(cs!, "CREATE ROLE admon_owner LOGIN; CREATE ROLE admon_ingest LOGIN; CREATE ROLE admon_panel LOGIN"); _roles = true; } } finally { Roles.Release(); }
+        await Roles.WaitAsync(); try { if (!_roles) { await Run(cs!, "CREATE ROLE admon_owner LOGIN; CREATE ROLE admon_ingest LOGIN; CREATE ROLE admon_panel LOGIN; CREATE ROLE admon_purge LOGIN"); _roles = true; } } finally { Roles.Release(); }
         var name = $"t_{Guid.NewGuid():N}";
         foreach (var n in new[] { name, name + "_arc" }) { await Run(cs!, $"CREATE DATABASE {n} OWNER admon_owner"); await Run(cs!, $"REVOKE ALL ON DATABASE {n} FROM PUBLIC; GRANT CONNECT, TEMP ON DATABASE {n} TO admon_ingest; GRANT CONNECT ON DATABASE {n} TO admon_panel"); }
         NpgsqlDataSource Db(string role, string suffix = "") => NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(cs) { Database = name + suffix, Username = "admon_" + role, MaxPoolSize = 10 }.ConnectionString);
-        foreach (var r in new[] { "owner", "ingest", "panel" }) _db[r] = Db(r);
+        foreach (var r in new[] { "owner", "ingest", "panel", "purge" }) _db[r] = Db(r);
         _db["archive"] = Db("owner", "_arc");
-        var m = new PostgresMaintenanceStore(_db["owner"], Db("owner", "_arc")); await m.InitializeAsync(fourEyes, new(12, 24), default);
-        return new(new PostgresIngestStore(_db["ingest"]), PostgresDialect.CreatePanelStore(_db["panel"], Db("panel", "_arc")), m);
+        var m = new PostgresMaintenanceStore(_db["owner"], Db("owner", "_arc")); await m.InitializeAsync(new(12, 24), default);
+        return new(new PostgresIngestStore(_db["ingest"]), PostgresDialect.CreatePanelStore(_db["panel"], Db("panel", "_arc")), m, new PostgresPurgeStore(_db["purge"], Db("purge", "_arc")));
     }
 
     // panel czyta eventy według id: paczka z wyższymi numerami nie może być widoczna przed paczką z niższymi, bo tamta by przepadła

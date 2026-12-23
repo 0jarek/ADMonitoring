@@ -5,8 +5,6 @@ namespace ADMonitoring.Server;
 
 public sealed record AlertUpdate(string Status, string? AssignedTo, string? Note);
 public sealed record AssignmentInput(string GroupSid, string Role, string[]? Domains);
-public sealed record RequestInput(string Kind, int? ArchiveAfterMonths, int? DeleteAfterMonths, string? Before, string Reason);
-public sealed record DecisionInput(bool Approve);
 public sealed record SearchInput(string Name, string Query, bool Shared);
 
 public static class AdminApi
@@ -155,31 +153,11 @@ public static class AdminApi
         g.MapDirectoryConfig();
         g.MapGet("/audit", async (long? before, HttpContext http, IPanelStore store, CancellationToken ct) => { var l = await store.PanelAuditAsync(before, 200, ct); return http.En() ? l.Select(x => x with { Details = AuditText.En(x.Action, x.Details) }).ToList() : l; });
 
-        g.MapGet("/retention", async (HttpContext http, IPanelStore store, CancellationToken ct) =>
+        // tylko podgląd: politykę zmienia i dane usuwa polecenie „purge” na serwerze
+        g.MapGet("/retention", async (IPanelStore store, CancellationToken ct) =>
         {
-            var l = await store.MaintenanceLogAsync(ct); var me = http.Access();
-            return Results.Ok(new { Policy = await store.PolicyAsync(ct), FourEyes = await store.FourEyesAsync(ct), Requests = await store.RequestsAsync(ct), Log = l.Reverse().Take(200), LogIntact = LogChain.IsIntact(l), CanRequest = me.IsRootAdmin, MySid = me.Sid });
-        });
-        // panel tylko składa wniosek; wykonuje go osobna usługa na osobnym koncie
-        g.MapPost("/requests", async (RequestInput i, HttpContext http, IPanelStore store, CancellationToken ct) =>
-        {
-            var me = http.Access(); if (!me.IsRootAdmin) return Results.StatusCode(403);
-            string p;
-            try
-            {
-                if (i.Kind == "change_retention") p = JsonSerializer.Serialize(MaintenanceRunner.Validate(new(i.ArchiveAfterMonths, i.DeleteAfterMonths)), new JsonSerializerOptions(JsonSerializerDefaults.Web));
-                else if (i.Kind == "purge" && DateOnly.TryParseExact(i.Before + "-01", "yyyy-MM-dd", out var b) && b <= DateOnly.FromDateTime(DateTime.UtcNow)) p = JsonSerializer.Serialize(new PurgeParameters(i.Before!), Json.Options);
-                else return http.Error(400, new("Błędny wniosek.", "Invalid request."));
-                await store.CreateRequestAsync(Guid.NewGuid().ToString("N"), i.Kind, p, i.Reason ?? "", me.Sid, me.Name, ct);
-            }
-            catch (InvalidOperationException ex) { return Results.BadRequest(new { error = http.Translate(ex.Message) }); }
-            await store.AuditAsync(me.Sid, me.Name, http.Ip(), "request_create", $"{i.Kind} {p}; powód: {i.Reason}", ct); return Results.NoContent();
-        });
-        g.MapPost("/requests/{id}", async (string id, DecisionInput d, HttpContext http, IPanelStore store, CancellationToken ct) =>
-        {
-            var me = http.Access(); if (!me.IsRootAdmin) return Results.StatusCode(403);
-            try { await store.DecideRequestAsync(id, d.Approve, me.Sid, me.Name, ct); } catch (InvalidOperationException ex) { return Results.BadRequest(new { error = http.Translate(ex.Message) }); }
-            await store.AuditAsync(me.Sid, me.Name, http.Ip(), d.Approve ? "request_approve" : "request_reject", id, ct); return Results.NoContent();
+            var l = await store.MaintenanceLogAsync(ct);
+            return Results.Ok(new { Policy = await store.PolicyAsync(ct), Oldest = await store.OldestEventAsync(ct), Log = l.Reverse().Take(200), LogIntact = LogChain.IsIntact(l) });
         });
     }
 }

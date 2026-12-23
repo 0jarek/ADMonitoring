@@ -1,11 +1,10 @@
 <# Serwer ADMonitoring: trzy usługi z jednego programu, każda na własnym koncie gMSA.
-     ADMonitoringMaintenance  schemat bazy, archiwum, retencja, wykonanie zatwierdzonych wniosków
+     ADMonitoringMaintenance  schemat bazy, partycje, archiwum; niczego nie usuwa (do tego służy polecenie purge)
      ADMonitoringIngest       odbiór od agenta, port 8443 (tylko certyfikat agenta i tylko jego adres)
      ADMonitoringPanel        panel WWW, port 443
-   -Settings: plik z ustawieniami tej instalacji, kopiowany jako appsettings.Production.json (zostaje przy aktualizacjach).
-   -NoFourEyes: rezygnacja z zasady dwóch administratorów. Działa tylko przy pierwszej instalacji i nie da się tego potem zmienić. #>
+   -Settings: plik z ustawieniami tej instalacji, kopiowany jako appsettings.Production.json (zostaje przy aktualizacjach). #>
 param([Parameter(Mandatory)][string]$Zip, [Parameter(Mandatory)][string]$IngestAccount, [Parameter(Mandatory)][string]$PanelAccount, [Parameter(Mandatory)][string]$MaintenanceAccount,
-      [Parameter(Mandatory)][string]$AgentIp, [switch]$NoFourEyes, [string]$Settings = '', [string]$Dir = 'D:\ADMonitoring\server', [string]$Data = 'D:\ADMonitoring\panel-data')
+      [Parameter(Mandatory)][string]$AgentIp, [string]$Settings = '', [string]$Dir = 'D:\ADMonitoring\server', [string]$Data = 'D:\ADMonitoring\panel-data')
 . "$PSScriptRoot\common.ps1"
 try {
     $fqdn = [Net.Dns]::GetHostEntry('').HostName
@@ -16,7 +15,6 @@ try {
     icacls $Dir /inheritance:r /grant '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' "*$(Sid $IngestAccount):(OI)(CI)RX" "*$(Sid $PanelAccount):(OI)(CI)RX" "*$(Sid $MaintenanceAccount):(OI)(CI)RX" | Out-Null
     Set-PrivateDir $Data $PanelAccount 'M'
     Grant-CertKey $fqdn $IngestAccount; Grant-CertKey $fqdn $PanelAccount
-    if ($NoFourEyes) { $env:Maintenance__FourEyes = 'false'; [Environment]::SetEnvironmentVariable('Maintenance__FourEyes', 'false', 'Machine') }
     foreach ($r in @(@('ADMonitoring-Panel', 443, 'Any'), @('ADMonitoring-Ingest', 8443, $AgentIp))) {
         Remove-NetFirewallRule -Name $r[0] -ErrorAction SilentlyContinue
         New-NetFirewallRule -Name $r[0] -DisplayName $r[0] -Direction Inbound -Protocol TCP -LocalPort $r[1] -RemoteAddress $r[2] -Action Allow -Profile Any | Out-Null

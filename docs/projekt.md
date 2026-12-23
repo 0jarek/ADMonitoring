@@ -6,7 +6,7 @@
 3. Wysyła paczki do usługi **odbioru**. Paczkę kasuje dopiero po potwierdzeniu zapisu w bazie, więc niedostępność serwera aplikacji niczego nie gubi.
 4. Odbiór zapisuje paczkę w jednej transakcji. Brakujące SID-y wykonawców uzupełnia z katalogu AD.
 5. **Panel** czyta bazę i co chwilę sprawdza reguły alertów.
-6. **Utrzymanie** zakłada schemat i partycje, archiwizuje, usuwa według polityki, wykonuje zatwierdzone wnioski.
+6. **Utrzymanie** zakłada schemat i partycje, archiwizuje. Dane usuwa tylko ręczne polecenie `purge`.
 
 Agent raz na godzinę synchronizuje też z kontrolerów listę kont, grup, członkostw i GPO.
 
@@ -34,7 +34,7 @@ Na żywo w środowisku testowym, 2026-12-11 (PostgreSQL 18, serwer WEC i serwer 
 | Serwer aplikacji wyłączony na 15 minut, w tym czasie restart agenta | eventy czekały w kolejce na dysku, po powrocie zapisane w kilka sekund, bez strat i dubli |
 | Restart całego serwera WEC | agent wznowił pracę, kolejka pusta, brakujących 0 |
 | SSO z Windows i z Edge | Kerberos wpuszcza, konto bez grupy dostaje 403, NTLM odrzucony |
-| Zmiana retencji | własnego wniosku nie da się zatwierdzić; po zatwierdzeniu przez drugą osobę wykonana i zapisana w dzienniku (od wersji po audycie 1.5.0 dopiero po 24 godzinach) |
+| Usuwanie danych | w wersji 1.5 wnioski w panelu; od 1.6 polecenie `purge` na serwerze z hasłem do bazy, sprawdzone na PostgreSQL w labie |
 | Rola tylko dla jednej domeny | operator z rolą w jednej domenie obsłuży alert i wyeksportuje CSV, w innej domenie dostaje 403 |
 
 Testy automatyczne: 82, w tym ten sam zestaw dla PostgreSQL 18 i SQL Server 2022.

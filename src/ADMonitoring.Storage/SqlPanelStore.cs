@@ -16,10 +16,6 @@ public interface ISqlDialect
     /// <summary>Lista jako jeden parametr.</summary>
     object List<T>(IReadOnlyCollection<T> values);
     string Bucket(string column, bool daily);
-    /// <summary>Uruchamia funkcję admon_request albo admon_decide.</summary>
-    string Call(string function, string parameters);
-    /// <summary>Komunikat zgłoszony celowo przez bazę (np. „musi zatwierdzić inny administrator”) albo null.</summary>
-    string? BusinessError(DbException ex);
 }
 
 /// <summary>Zapytania panelu, wspólne dla wszystkich silników. Wartości idą zawsze jako parametry, nazwy kolumn z zamkniętych list.</summary>
@@ -306,17 +302,14 @@ public sealed class SqlPanelStore(DbDataSource main, DbDataSource? archive, ISql
     public Task<IReadOnlyList<PanelAuditRow>> PanelAuditAsync(long? beforeId, int limit, CancellationToken ct) =>
         Q<PanelAuditRow>($"SELECT * FROM panel_audit{(beforeId is null ? "" : " WHERE id < @beforeId")} ORDER BY id DESC{Page}", new { beforeId, offset = 0, limit }, ct);
 
-    // ---------- retencja: panel tylko czyta i składa wnioski
+    // ---------- retencja: panel tylko czyta
 
     public async Task<RetentionPolicy?> PolicyAsync(CancellationToken ct) => (await Q<RetentionPolicy>("SELECT archive_after_months, delete_after_months FROM retention_policy", null, ct)).FirstOrDefault();
-    public async Task<bool> FourEyesAsync(CancellationToken ct) => (await Q<string>("SELECT value FROM install_settings WHERE \"key\" = 'four_eyes'", null, ct)).FirstOrDefault() != "off";
-    public Task<IReadOnlyList<MaintenanceRequest>> RequestsAsync(CancellationToken ct) => Q<MaintenanceRequest>($"SELECT * FROM maintenance_requests ORDER BY requested_at DESC{Page}", new { offset = 0, limit = 200 }, ct);
-    public Task CreateRequestAsync(string id, string kind, string parameters, string reason, string sid, string name, CancellationToken ct) => Call("admon_request", "@id, @kind, @parameters, @reason, @sid, @name", new { id, kind, parameters, reason, sid, name }, ct);
-    public Task DecideRequestAsync(string id, bool approve, string sid, string name, CancellationToken ct) => Call("admon_decide", "@id, @approve, @sid, @name", new { id, approve, sid, name }, ct);
-    private async Task Call(string function, string parameters, object p, CancellationToken ct)
+    public async Task<DateTime?> OldestEventAsync(CancellationToken ct)
     {
-        try { await X(d.Call(function, parameters), p, ct); }
-        catch (DbException ex) when (d.BusinessError(ex) is { } m) { throw new InvalidOperationException(m); }
+        async Task<DateTime?> First(DbDataSource db) { var r = await Q<DateTime>($"SELECT time FROM events ORDER BY time{Page}", new { offset = 0, limit = 1 }, ct, db); return r.Count > 0 ? r[0] : null; }
+        var a = await First(main); var b = archive is null ? null : await First(archive);
+        return a is null || b < a ? b : a;
     }
     public Task<IReadOnlyList<MaintenanceLogEntry>> MaintenanceLogAsync(CancellationToken ct) => Q<MaintenanceLogEntry>("SELECT id, time, operation, details, request_id, previous_hash, hash FROM maintenance_log ORDER BY id", null, ct);
 }

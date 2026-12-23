@@ -12,7 +12,8 @@ switch (role)
     case "ingest": await RunIngest(); break;
     case "panel": await RunPanel(); break;
     case "maintenance": await RunMaintenance(); break;
-    default: Console.Error.WriteLine("Użycie: ADMonitoring.Server ingest|panel|maintenance"); return 2;
+    case "purge": return await RunPurge();
+    default: Console.Error.WriteLine("Użycie: ADMonitoring.Server ingest|panel|maintenance|purge"); return 2;
 }
 return 0;
 
@@ -59,12 +60,29 @@ async Task RunMaintenance()
 {
     var b = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { Args = args[1..], ContentRootPath = AppContext.BaseDirectory });
     AddService(b.Services, "ADMonitoringMaintenance");
-    var o = b.Configuration.GetSection("Maintenance").Get<MaintenanceOptions>() ?? new(); var access = b.Configuration.GetSection("Access").Get<AccessOptions>() ?? new();
+    var o = b.Configuration.GetSection("Maintenance").Get<MaintenanceOptions>() ?? new();
     var store = StorageSetup.Maintenance(b.Configuration);
-    b.Services.AddSingleton(store); b.Services.AddSingleton<IAdminCheck>(new AdLookup(access));
-    b.Services.AddSingleton(s => new MaintenanceRunner(store, s.GetRequiredService<IAdminCheck>(), s.GetRequiredService<ILogger<MaintenanceRunner>>(), TimeSpan.FromHours(o.ExecutionDelayHours)));
+    b.Services.AddSingleton(store); b.Services.AddSingleton<MaintenanceRunner>();
     b.Services.AddSingleton(o); b.Services.AddHostedService<MaintenanceWorker>();
     await b.Build().RunAsync();
+}
+
+// usuwanie danych: tylko stąd, ręcznie, przez administratora tego serwera i z hasłem do bazy
+async Task<int> RunPurge()
+{
+    if (OperatingSystem.IsWindows()) Console.OutputEncoding = System.Text.Encoding.UTF8;
+    var verb = args.ElementAtOrDefault(1); if (verb is not ("list" or "delete" or "policy")) { Console.Error.WriteLine(PurgeCommand.Usage); return 2; }
+    try
+    {
+        var x = PurgeCommand.Options(args[2..]); var user = x.GetValueOrDefault("--user");
+        var conf = new ConfigurationBuilder().SetBasePath(AppContext.BaseDirectory).AddJsonFile("appsettings.json").AddJsonFile("appsettings.Production.json", true).AddEnvironmentVariables().Build();
+        var pg = StorageSetup.IsPostgres(conf);
+        var store = StorageSetup.Purge(conf, user, pg || user is not null ? PurgeCommand.ReadPassword($"Hasło konta {(pg ? "admon_purge" : user)}: ") : null);
+        var who = $"{Environment.UserDomainName}\\{Environment.UserName}";
+        void WindowsLog(string m) { if (OperatingSystem.IsWindows()) System.Diagnostics.EventLog.WriteEntry("ADMonitoringMaintenance", m, System.Diagnostics.EventLogEntryType.Warning, 1000); }
+        return await new PurgeCommand(store, Console.Out, q => { Console.Write(q); return Console.ReadLine(); }, WindowsLog, who).RunAsync(verb, x, DateTime.UtcNow, default);
+    }
+    catch (Exception ex) when (ex is InvalidOperationException or System.Data.Common.DbException) { Console.Error.WriteLine($"BŁĄD: {ex.GetBaseException().Message}"); return 1; }
 }
 
 async Task RunPanel()

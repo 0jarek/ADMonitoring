@@ -226,33 +226,6 @@ public abstract partial class StoreContract
     }
 
     [SkippableFact]
-    public async Task Approved_request_waits_and_can_be_cancelled()
-    {
-        var s = await Create(); var now = DateTime.UtcNow; await s.Ingest.InsertAsync([E(1, now.AddMonths(-2))], default);
-        foreach (var id in new[] { "r1", "r2" }) { await s.Panel.CreateRequestAsync(id, "purge", $$"""{"before":"{{now:yyyy-MM}}"}""", "porządki", "S-A", "ala", default); await s.Panel.DecideRequestAsync(id, true, "S-B", "bob", default); }
-        var r = new MaintenanceRunner(s.Maintenance, new Admins("S-A", "S-B"), Microsoft.Extensions.Logging.Abstractions.NullLogger<MaintenanceRunner>.Instance, TimeSpan.FromHours(24));
-        await r.RunRequestsAsync(now, default); await r.RunRequestsAsync(now.AddHours(23), default);
-        Assert.Equal(1, await s.Panel.CountAsync(new() { Domains = Contoso }, default)); Assert.Equal(2, (await s.Panel.MaintenanceLogAsync(default)).Count(l => l.Details.Contains("nie wcześniej niż")));
-        await s.Panel.DecideRequestAsync("r1", false, "S-A", "ala", default);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => s.Panel.DecideRequestAsync("r1", true, "S-B", "bob", default));
-        await r.RunRequestsAsync(now.AddHours(25), default);
-        var all = (await s.Panel.RequestsAsync(default)).ToDictionary(x => x.Id); Assert.Equal("rejected", all["r1"].Status); Assert.Equal("executed", all["r2"].Status);
-        Assert.Equal(0, await s.Panel.CountAsync(new() { Domains = Contoso }, default));
-    }
-
-    [SkippableFact]
-    public async Task Interrupted_purge_says_what_was_deleted()
-    {
-        var s = await Create(); var now = Now(); await s.Ingest.InsertAsync([E(1, now.AddMonths(-2)), E(2, now.AddMonths(-3))], default);
-        await s.Panel.CreateRequestAsync("r1", "purge", $$"""{"before":"{{now:yyyy-MM}}"}""", "porządki", "S-A", "ala", default); await s.Panel.DecideRequestAsync("r1", true, "S-B", "bob", default);
-        var n = 0; var m = Faulty<IMaintenanceStore>.Wrap(s.Maintenance, (x, _) => { if (x == "DropMonthAsync" && ++n == 2) throw new InvalidOperationException("dysk"); });
-        await Runner(new(s.Ingest, s.Panel, m), "S-A", "S-B").RunRequestsAsync(now, default);
-        Assert.Equal(1, await s.Panel.CountAsync(new() { Domains = Contoso }, default));
-        var r = (await s.Panel.RequestsAsync(default))[0]; Assert.Equal("failed", r.Status); Assert.Contains("usunięto 1 ", r.Result); Assert.Contains("dysk", r.Result);
-        Assert.DoesNotContain(await s.Panel.MaintenanceLogAsync(default), l => l.Details.StartsWith("NIE wykonano"));
-    }
-
-    [SkippableFact]
     public async Task Steady_stream_does_not_raise_an_alert_on_every_pass()
     {
         var s = await Create(); var t = Now().AddHours(-5); var engine = Engine(s.Panel);

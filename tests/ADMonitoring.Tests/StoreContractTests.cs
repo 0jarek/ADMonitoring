@@ -5,12 +5,12 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace ADMonitoring.Tests;
 
 /// <summary>Trzy połączenia, każde na swoim koncie, jak w prawdziwej instalacji.</summary>
-public sealed record Stores(IIngestStore Ingest, IPanelStore Panel, IMaintenanceStore Maintenance);
+public sealed record Stores(IIngestStore Ingest, IPanelStore Panel, IMaintenanceStore Maintenance, IPurgeStore Purge);
 
 /// <summary>Wymagania wobec każdego silnika bazy. Nowy silnik: klasa pochodna z Create, Exec i OwnerScalar.</summary>
 public abstract partial class StoreContract
 {
-    protected abstract Task<Stores> Create(bool fourEyes = true);
+    protected abstract Task<Stores> Create();
     /// <summary>Wykonuje SQL na koncie o podanej roli: ingest, panel, owner albo archive (właściciel w bazie archiwum).</summary>
     protected abstract Task Exec(string role, string sql);
 
@@ -19,8 +19,7 @@ public abstract partial class StoreContract
     private static AuditEvent E(long id, DateTime? t = null, int fixture = 4728) => EventParser.Parse(ParserTests.Xml(fixture), new() { SkipMachineLogons = false })! with { RecordId = id, Time = t ?? T0, Computer = "CONTOSO-DC01.contoso.test", Domain = "contoso.test" };
     private static AuditEvent Fail(long id, DateTime t, string user, string ip = "10.0.0.9", string? sid = null) => E(id, t, 4625) with { ActorName = user, ActorSid = sid, SourceIp = ip };
 
-    private sealed class Admins(params string[] sids) : IAdminCheck { public Task<bool> IsAdminAsync(string sid, CancellationToken ct) => Task.FromResult(sids.Contains(sid)); }
-    private static MaintenanceRunner Runner(Stores s, params string[] admins) => new(s.Maintenance, new Admins(admins), NullLogger<MaintenanceRunner>.Instance);
+    private static MaintenanceRunner Runner(Stores s) => new(s.Maintenance, NullLogger<MaintenanceRunner>.Instance);
 
     // ---------- eventy
 
@@ -74,18 +73,19 @@ public abstract partial class StoreContract
     public async Task Panel_cannot_touch_events_or_policy_or_its_audit()
     {
         var s = await Create(); await s.Ingest.InsertAsync([E(1)], default); await s.Panel.AuditAsync("S-1", "a", null, "login", "", default);
-        foreach (var sql in new[] { "UPDATE events SET computer = 'x'", "DELETE FROM events", "DROP TABLE events", "UPDATE retention_policy SET delete_after_months = 1", "DELETE FROM panel_audit", "UPDATE maintenance_requests SET status = 'approved'", "DELETE FROM maintenance_log", "UPDATE install_settings SET value = 'off'", "DELETE FROM agent_status" })
+        foreach (var sql in new[] { "UPDATE events SET computer = 'x'", "DELETE FROM events", "DROP TABLE events", "UPDATE retention_policy SET delete_after_months = 1", "DELETE FROM panel_audit", "UPDATE maintenance_requests SET status = 'approved'", "SELECT admon_purge_month('2020-01-01')", "EXEC admon_purge_month '2020-01-01'", "DELETE FROM maintenance_log", "UPDATE install_settings SET value = 'off'", "DELETE FROM agent_status" })
             await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => Exec("panel", sql));
     }
 
     [SkippableFact]
-    public async Task Even_the_owner_cannot_edit_events_logs_or_the_two_admin_switch()
+    public async Task Even_the_owner_cannot_edit_events_logs_or_install_settings()
     {
         var s = await Create(); await s.Ingest.InsertAsync([E(1)], default); await s.Panel.AuditAsync("S-1", "a", null, "login", "", default);
+        await Exec("owner", "INSERT INTO install_settings (\"key\", value) VALUES ('test', 'on')");
         foreach (var sql in new[] { "UPDATE events SET computer = 'x'", "DELETE FROM events", "DELETE FROM panel_audit", "UPDATE maintenance_log SET details = 'x'", "DELETE FROM maintenance_log", "UPDATE install_settings SET value = 'off'", "DELETE FROM install_settings" })
             await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => Exec("owner", sql));
-        await s.Maintenance.InitializeAsync(false, new(1, 2), default);     // ponowna instalacja z inną konfiguracją
-        Assert.True(await s.Maintenance.FourEyesAsync(default)); Assert.Equal(new(12, 24), await s.Maintenance.PolicyAsync(default));
+        await s.Maintenance.InitializeAsync(new(1, 2), default);     // ponowna instalacja z inną konfiguracją
+        Assert.Equal(new(12, 24), await s.Maintenance.PolicyAsync(default));
     }
 
     // ---------- zapytania panelu
@@ -170,66 +170,76 @@ public abstract partial class StoreContract
         await s.Panel.AuditAsync("S", "u", "1.1.1.1", "x", "y", default); Assert.Single(await s.Panel.PanelAuditAsync(null, 10, default)); Assert.True(await s.Panel.IsReadyAsync(default)); Assert.True(await s.Ingest.IsReadyAsync(default));
     }
 
-    // ---------- retencja i dwóch administratorów
+    // ---------- retencja i usuwanie
 
     [SkippableFact]
-    public async Task Policy_archives_then_deletes_whole_months()
+    public async Task Policy_archives_whole_months_and_never_deletes()
     {
         var s = await Create(); var now = new DateTime(2026, 12, 11, 0, 0, 0, DateTimeKind.Utc);
         await s.Ingest.InsertAsync([E(1, now.AddDays(-1)), E(2, new(2025, 11, 30, 23, 0, 0, DateTimeKind.Utc)), E(3, new(2025, 12, 1, 1, 0, 0, DateTimeKind.Utc)), E(4, new(2024, 11, 5, 0, 0, 0, DateTimeKind.Utc))], default);
         await Runner(s).RunPolicyAsync(now, default);
         var q = new EventQuery { Domains = Contoso };
         Assert.Equal(2, await s.Panel.CountAsync(q, default));                                  // 2025-12 skończył się niecałe 12 miesięcy temu
-        Assert.Equal(3, (await s.Panel.EventsAsync(q, null, 10, true, default)).Count);          // 2025-11 w archiwum, 2024-11 usunięty
-        Assert.Equal([new DateOnly(2025, 11, 1)], await s.Maintenance.MonthsAsync(true, default));
+        Assert.Equal(4, (await s.Panel.EventsAsync(q, null, 10, true, default)).Count);          // 2024-11 jest po okresie przechowywania, ale sam się nie usuwa
+        Assert.Equal(new(2024, 11, 5, 0, 0, 0, DateTimeKind.Utc), await s.Panel.OldestEventAsync(default));
+        Assert.Equal([new DateOnly(2024, 11, 1), new DateOnly(2025, 11, 1)], await s.Maintenance.MonthsAsync(true, default));
         // spóźniony event z zarchiwizowanego miesiąca dołącza do archiwum, powtórka nie tworzy dubla
         await s.Ingest.InsertAsync([E(2, new(2025, 11, 30, 23, 0, 0, DateTimeKind.Utc)), E(9, new(2025, 11, 30, 23, 0, 0, DateTimeKind.Utc))], default);
         await Runner(s).RunPolicyAsync(now, default);
-        Assert.Equal(4, (await s.Panel.EventsAsync(q, null, 10, true, default)).Count);
-        var log = await s.Panel.MaintenanceLogAsync(default); Assert.True(LogChain.IsIntact(log)); Assert.Contains(log, l => l.Operation == "retention"); Assert.Contains(log, l => l.Operation == "archive");
+        Assert.Equal(5, (await s.Panel.EventsAsync(q, null, 10, true, default)).Count);
+        var log = await s.Panel.MaintenanceLogAsync(default); Assert.True(LogChain.IsIntact(log)); Assert.Contains(log, l => l.Operation == "archive");
         Assert.False(LogChain.IsIntact(log.Where(l => l.Id != 2))); Assert.False(LogChain.IsIntact(log.Select(l => l.Id == 2 ? l with { Details = "x" } : l)));
     }
 
-    [SkippableFact]
-    public async Task Purge_needs_a_second_administrator()
+    private static async Task<(int Code, string Out)> Purge(IPurgeStore store, DateTime now, string? answer, params string[] args)
     {
-        var s = await Create(); var now = new DateTime(2026, 12, 11, 0, 0, 0, DateTimeKind.Utc); var q = new EventQuery { Domains = Contoso };
-        await s.Ingest.InsertAsync([E(1, now.AddDays(-1)), E(2, now.AddMonths(-2))], default);
-        await s.Panel.CreateRequestAsync("r1", "purge", "{\"before\":\"2026-12\"}", "porządki", "S-A", "ala", default);
-        await Runner(s, "S-A", "S-B").RunRequestsAsync(now, default); Assert.Equal(2, await s.Panel.CountAsync(q, default));       // sam wniosek nic nie robi
-        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => s.Panel.DecideRequestAsync("r1", true, "S-A", "ala", default)); Assert.Contains("inny administrator", ex.Message);
-        await s.Panel.DecideRequestAsync("r1", true, "S-B", "bob", default);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => s.Panel.DecideRequestAsync("r1", true, "S-B", "bob", default));
-        await Runner(s, "S-A", "S-B").RunRequestsAsync(now, default);
-        Assert.Equal(1, await s.Panel.CountAsync(q, default)); Assert.Equal("executed", (await s.Panel.RequestsAsync(default))[0].Status);
+        var o = new StringWriter(System.Globalization.CultureInfo.InvariantCulture); var win = new List<string>();
+        try { return (await new PurgeCommand(store, o, _ => answer, win.Add, "LAB\\ala").RunAsync(args[0], PurgeCommand.Options(args[1..]), now, default), o.ToString() + string.Join('\n', win)); }
+        catch (InvalidOperationException ex) { return (-1, ex.Message); }
     }
 
     [SkippableFact]
-    public async Task Request_fails_when_an_approver_is_no_longer_an_administrator()
+    public async Task Purge_command_deletes_only_confirmed_old_months_and_leaves_a_trace()
     {
-        var s = await Create();
-        await s.Panel.CreateRequestAsync("r1", "change_retention", "{\"archiveAfterMonths\":1,\"deleteAfterMonths\":2}", "krótsza retencja", "S-A", "ala", default); await s.Panel.DecideRequestAsync("r1", true, "S-B", "bob", default);
-        await Runner(s, "S-A").RunRequestsAsync(DateTime.UtcNow, default);
-        Assert.Equal("failed", (await s.Panel.RequestsAsync(default))[0].Status); Assert.Equal(new(12, 24), await s.Maintenance.PolicyAsync(default));
+        var s = await Create(); var now = DateTime.UtcNow; var m = new DateTime(now.Year, now.Month, 1, 0, 0, 0, DateTimeKind.Utc); var q = new EventQuery { Domains = Contoso };
+        await s.Ingest.InsertAsync([E(1, now), E(2, m.AddMonths(-2)), E(3, m.AddMonths(-13)), E(4, m.AddMonths(-25)), E(5, m.AddMonths(-24))], default); await Runner(s).RunPolicyAsync(now, default);
+        Task<int> Left() => Task.Run(async () => (await s.Panel.EventsAsync(q, null, 10, true, default)).Count);
+        Assert.Contains("po okresie", (await Purge(s.Purge, now, null, "list")).Out);
+        foreach (var bad in new string[][] { ["delete", "--by-policy"], ["delete", "--reason", "porządki"], ["delete", "--before", "2020-1", "--reason", "porządki"], ["delete", "--before", $"{m.AddMonths(1):yyyy-MM}", "--reason", "porządki"], ["delete", "--befor", "2020-01", "--reason", "porządki"], ["delete", "--before", "2020-01", "--by-policy", "--reason", "porządki"] })
+            Assert.Equal(-1, (await Purge(s.Purge, now, "1", bad)).Code);
+        Assert.Equal(1, (await Purge(s.Purge, now, "tak", "delete", "--by-policy", "--reason", "porządki")).Code); Assert.Equal(5, await Left());
+        var r = await Purge(s.Purge, now, "1", "delete", "--by-policy", "--reason", "porządki"); Assert.Equal(0, r.Code); Assert.Contains(@"LAB\ala", r.Out); Assert.Equal(4, await Left());
+        Assert.Equal(0, (await Purge(s.Purge, now, "3", "delete", "--before", $"{m:yyyy-MM}", "--reason", "koniec testu")).Code); Assert.Equal(1, await Left());
+        await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => s.Purge.DropMonthAsync(DateOnly.FromDateTime(m), false, default));      // bieżącego miesiąca pilnuje też baza
+        var log = await s.Panel.MaintenanceLogAsync(default); Assert.True(LogChain.IsIntact(log)); Assert.Contains(log, l => l.Operation == "purge" && l.Details.Contains("koniec testu") && l.Details.Contains(@"LAB\ala"));
     }
 
     [SkippableFact]
-    public async Task Approved_retention_change_applies_and_forever_is_possible()
+    public async Task Interrupted_purge_says_what_was_deleted()
     {
-        var s = await Create();
-        await s.Panel.CreateRequestAsync("r1", "change_retention", "{\"archiveAfterMonths\":6,\"deleteAfterMonths\":null}", "na zawsze", "S-A", "ala", default); await s.Panel.DecideRequestAsync("r1", true, "S-B", "bob", default);
-        await Runner(s, "S-A", "S-B").RunRequestsAsync(DateTime.UtcNow, default);
-        Assert.Equal(new(6, null), await s.Panel.PolicyAsync(default));
+        var s = await Create(); var now = DateTime.UtcNow; await s.Ingest.InsertAsync([E(1, now.AddMonths(-2)), E(2, now.AddMonths(-3))], default);
+        var n = 0; var p = Faulty<IPurgeStore>.Wrap(s.Purge, (x, _) => { if (x == "DropMonthAsync" && ++n == 2) throw new InvalidOperationException("dysk"); });
+        var r = await Purge(p, now, "2", "delete", "--before", $"{now:yyyy-MM}", "--reason", "porządki"); Assert.Equal(1, r.Code); Assert.Contains("PRZERWANO po usunięciu 1 ", r.Out);
+        Assert.Equal(1, await s.Panel.CountAsync(new() { Domains = Contoso }, default)); Assert.Contains(await s.Panel.MaintenanceLogAsync(default), l => l.Details.Contains("przerwano po usunięciu 1 ") && l.Details.Contains("dysk"));
     }
 
     [SkippableFact]
-    public async Task Switch_off_at_install_allows_one_administrator()
+    public async Task Purge_command_changes_the_policy()
     {
-        var s = await Create(fourEyes: false);
-        Assert.False(await s.Panel.FourEyesAsync(default));
-        await s.Panel.CreateRequestAsync("r1", "change_retention", "{\"archiveAfterMonths\":null,\"deleteAfterMonths\":3}", "instalacja z jednym administratorem", "S-A", "ala", default);
-        await Runner(s, "S-A").RunRequestsAsync(DateTime.UtcNow, default);
-        Assert.Equal(new(null, 3), await s.Panel.PolicyAsync(default));
+        var s = await Create(); var now = DateTime.UtcNow;
+        Assert.Null(await s.Panel.OldestEventAsync(default)); await s.Ingest.InsertAsync([E(1)], default); Assert.Equal(T0, await s.Panel.OldestEventAsync(default));     // pusta baza, potem puste archiwum
+        Assert.Equal(-1, (await Purge(s.Purge, now, "TAK", "policy", "--archive", "24", "--keep", "12", "--reason", "odwrotnie")).Code);
+        Assert.Equal(1, (await Purge(s.Purge, now, "nie", "policy", "--archive", "6", "--keep", "never", "--reason", "na zawsze")).Code); Assert.Equal(new(12, 24), await s.Panel.PolicyAsync(default));
+        Assert.Equal(0, (await Purge(s.Purge, now, "TAK", "policy", "--archive", "6", "--keep", "never", "--reason", "na zawsze")).Code); Assert.Equal(new(6, null), await s.Panel.PolicyAsync(default));
+        Assert.Equal(-1, (await Purge(s.Purge, now, "1", "delete", "--by-policy", "--reason", "bez okresu")).Code);
+    }
+
+    [SkippableFact]
+    public async Task Purge_account_cannot_read_or_change_events()
+    {
+        var s = await Create(); await s.Ingest.InsertAsync([E(1)], default);
+        foreach (var sql in new[] { "SELECT count(*) FROM events", "DELETE FROM events", "DROP TABLE events", "UPDATE retention_policy SET delete_after_months = 1", "DELETE FROM maintenance_log", "UPDATE maintenance_log SET details = 'x'", "SELECT count(*) FROM panel_settings" }) await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => Exec("purge", sql));
+        foreach (var r in new[] { "ingest", "panel" }) foreach (var sql in new[] { "SELECT admon_set_policy(1, 2)", "EXEC admon_set_policy 1, 2" }) await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => Exec(r, sql));
     }
 
     // ---------- alerty

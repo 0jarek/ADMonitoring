@@ -3,7 +3,7 @@ using Dapper;
 
 namespace ADMonitoring.Storage;
 
-public static class SchemaVersion { public const int Main = 5, Archive = 2; }
+public static class SchemaVersion { public const int Main = 6, Archive = 3; }
 
 internal static class DapperSetup
 {

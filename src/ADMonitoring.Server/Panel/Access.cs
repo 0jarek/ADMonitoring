@@ -15,7 +15,7 @@ public sealed class UserAccess
     public required string Sid { get; init; }
     public required string Name { get; init; }
     public required string DisplayName { get; init; }
-    /// <summary>Członek AdminGroup w AD. Tylko on składa i zatwierdza wnioski o retencję.</summary>
+    /// <summary>Członek AdminGroup w AD. Tylko on zmienia synchronizację katalogu i powiadomienia.</summary>
     public required bool IsRootAdmin { get; init; }
     public required IReadOnlyDictionary<string, int> Levels { get; init; }
     public bool IsAdmin => IsRootAdmin || Levels.Values.Contains(4) && Levels.Values.All(v => v == 4);

@@ -16,10 +16,7 @@ public sealed class IngestOptions
 
 public sealed class MaintenanceOptions
 {
-    /// <summary>Liczy się tylko przy pierwszym uruchomieniu na pustej bazie. Potem wartość jest zapisana na stałe.</summary>
-    public bool FourEyes { get; set; } = true;
-    /// <summary>Ile godzin zatwierdzony wniosek czeka na wykonanie. W tym czasie każdy administrator może go cofnąć. Tylko przy dwóch administratorach.</summary>
-    public int ExecutionDelayHours { get; set; } = 24;
+    // polityka tylko na start; potem zmienia ją polecenie purge policy
     public int? InitialArchiveAfterMonths { get; set; } = 12;
     public int? InitialDeleteAfterMonths { get; set; } = 24;
 }
@@ -31,7 +28,7 @@ public sealed class AccessOptions
     public string NetBios { get; set; } = "";
     /// <summary>Grupa wejścia: bez niej (albo AdminGroup) nikt się nie zaloguje.</summary>
     public string UserGroup { get; set; } = "ADMonitoring";
-    /// <summary>Pełna administracja i prawo do wniosków o retencję. Członkostwo zmienia się tylko w AD.</summary>
+    /// <summary>Pełna administracja, powiadomienia i synchronizacja katalogu. Członkostwo zmienia się tylko w AD.</summary>
     public string AdminGroup { get; set; } = "ADMonitoring-Admins";
 }
 

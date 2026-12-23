@@ -1,5 +1,5 @@
 <# PostgreSQL z paczki binarnej, usługa na gMSA, logowanie wyłącznie przez Kerberos (SSPI) i tylko z tego serwera.
-   Baza nie ma żadnego hasła. Każda usługa ma własne konto i własną rolę:
+   Usługi nie używają żadnego hasła; hasło ma tylko rola admon_purge do ręcznego usuwania danych (haslo-czyszczenia.ps1). Każda usługa ma własne konto i własną rolę:
      admon_ingest tylko dopisuje, admon_panel tylko czyta eventy, admon_owner (utrzymanie) jest właścicielem.
    Superużytkownik postgres nie ma wpisu w pg_hba.conf, więc nikt się na niego nie zaloguje.
    -DbAdmin: dodatkowe konto z pełnym dostępem, tylko do diagnostyki w środowisku testowym. #>
@@ -43,6 +43,8 @@ try {
     foreach ($r in @(@('admon_ingest', $IngestAccount, 'admonitoring'), @('admon_panel', $PanelAccount, 'admonitoring,admonitoring_archive'), @('admon_owner', $OwnerAccount, 'admonitoring,admonitoring_archive'))) {
         $u = ($r[1] -split '\\')[1]; $hba += "host $($r[2]) $($r[0]) samehost sspi map=$($r[0]) include_realm=1`n"; $ident += "$($r[0]) `"$u@$nb`" $($r[0])`n$($r[0]) `"$u@$realm`" $($r[0])`n"
     }
+    # polecenie purge: jedyne logowanie hasłem; rola powstaje dopiero w haslo-czyszczenia.ps1
+    $hba += "host admonitoring,admonitoring_archive admon_purge samehost scram-sha-256`n"
     if ($DbAdmin) { $x = $DbAdmin -split '\\'; $hba += "host all dbadmin samehost sspi map=dbadmin include_realm=1`n"; $ident += "dbadmin `"$($x[1])@$($x[0])`" dbadmin`n" }
     [IO.File]::WriteAllText("$Data\pg_hba.conf", $hba, $enc); [IO.File]::WriteAllText("$Data\pg_ident.conf", $ident, $enc)
     icacls $Dir /remove:g $me | Out-Null; icacls $Data /remove:g $me | Out-Null

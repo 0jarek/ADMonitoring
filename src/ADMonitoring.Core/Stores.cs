@@ -20,44 +20,32 @@ public interface IIngestStore
 }
 
 public sealed record RetentionPolicy(int? ArchiveAfterMonths, int? DeleteAfterMonths);
-public sealed record MaintenanceRequest
-{
-    public required string Id { get; init; }
-    public required string Kind { get; init; }
-    public required string Parameters { get; init; }
-    public required string Reason { get; init; }
-    public required string RequestedBySid { get; init; }
-    public required string RequestedBy { get; init; }
-    public DateTime RequestedAt { get; init; }
-    public DateTime ExpiresAt { get; init; }
-    public string? DecidedBySid { get; init; }
-    public string? DecidedBy { get; init; }
-    public DateTime? DecidedAt { get; init; }
-    public required string Status { get; init; }
-    public string? Result { get; init; }
-    public DateTime? FinishedAt { get; init; }
-}
 public sealed record MaintenanceLogEntry(long Id, DateTime Time, string Operation, string Details, string? RequestId, string PreviousHash, string Hash);
 
-/// <summary>Usługa utrzymania: jedyna, która zmienia schemat i usuwa dane, i tylko tymi operacjami.</summary>
+/// <summary>Usługa utrzymania: schemat, partycje i archiwum. Nie usuwa danych; przenosi je tylko do archiwum po sprawdzeniu zgodności.</summary>
 public interface IMaintenanceStore
 {
-    /// <summary>Tworzy lub aktualizuje schemat obu baz. fourEyes liczy się tylko przy pierwszej instalacji.</summary>
-    Task InitializeAsync(bool fourEyes, RetentionPolicy initialPolicy, CancellationToken ct);
-    /// <summary>Wartość zapisana przy instalacji; nie da się jej później zmienić.</summary>
-    Task<bool> FourEyesAsync(CancellationToken ct);
+    /// <summary>Tworzy lub aktualizuje schemat obu baz. Polityka liczy się tylko przy pierwszej instalacji.</summary>
+    Task InitializeAsync(RetentionPolicy initialPolicy, CancellationToken ct);
     Task EnsurePartitionAsync(DateOnly month, CancellationToken ct);
     Task<RetentionPolicy> PolicyAsync(CancellationToken ct);
-    Task SetPolicyAsync(RetentionPolicy policy, string? requestId, CancellationToken ct);
     /// <summary>Miesiące, które mają dane w głównej bazie lub w archiwum.</summary>
     Task<IReadOnlyList<DateOnly>> MonthsAsync(bool archive, CancellationToken ct);
     /// <summary>Kopiuje miesiąc do archiwum, sprawdza zgodność i dopiero wtedy usuwa go z głównej bazy. Zwraca liczbę eventów.</summary>
     Task<long> ArchiveMonthAsync(DateOnly month, CancellationToken ct);
+    Task LogAsync(string operation, string details, CancellationToken ct);
+}
+
+public sealed record MonthCount(DateOnly Month, long Events);
+
+/// <summary>Polecenie „purge”: jedyny kod, który usuwa dane. Osobne konto bazy, którego nie zna żadna usługa.</summary>
+public interface IPurgeStore
+{
+    Task<RetentionPolicy> PolicyAsync(CancellationToken ct);
+    Task SetPolicyAsync(RetentionPolicy policy, CancellationToken ct);
+    Task<IReadOnlyList<MonthCount>> MonthsAsync(bool archive, CancellationToken ct);
     Task<long> DropMonthAsync(DateOnly month, bool archive, CancellationToken ct);
-    Task<IReadOnlyList<MaintenanceRequest>> ApprovedRequestsAsync(CancellationToken ct);
-    Task FinishRequestAsync(string id, bool ok, string result, CancellationToken ct);
-    Task<int> ExpireRequestsAsync(CancellationToken ct);
-    Task LogAsync(string operation, string details, string? requestId, CancellationToken ct);
+    Task LogAsync(string operation, string details, CancellationToken ct);
 }
 
 public static class LogChain

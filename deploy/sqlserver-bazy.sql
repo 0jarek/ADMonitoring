@@ -37,3 +37,8 @@ IF USER_ID(N'$(Owner)') IS NULL CREATE USER [$(Owner)] FOR LOGIN [$(Owner)];
 ALTER ROLE admon_panel ADD MEMBER [$(Panel)];
 ALTER ROLE db_owner ADD MEMBER [$(Owner)];
 GO
+/* Usuwanie danych i zmiana polityki retencji (ADMonitoring.Server.exe purge) wymaga roli admon_purge w obu bazach. Rolę zakłada usługa utrzymania
+   przy pierwszym starcie. Dodaj do niej osobne konto, którego nie używa żadna usługa: login SQL z hasłem albo konto Windows, np.
+     USE master; CREATE LOGIN admon_purge_user WITH PASSWORD = '...', CHECK_POLICY = ON;
+     USE admonitoring;         CREATE USER admon_purge_user FOR LOGIN admon_purge_user; ALTER ROLE admon_purge ADD MEMBER admon_purge_user;
+     USE admonitoring_archive; CREATE USER admon_purge_user FOR LOGIN admon_purge_user; ALTER ROLE admon_purge ADD MEMBER admon_purge_user; */
