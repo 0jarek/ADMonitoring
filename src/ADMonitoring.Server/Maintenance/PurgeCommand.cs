@@ -22,11 +22,27 @@ public sealed class PurgeCommand(IPurgeStore store, TextWriter o, Func<string, s
         Opcje:
           --user KONTO   konto SQL Servera; bez tej opcji bieżące konto Windows (PostgreSQL zawsze używa admon_purge)
           --files        baza operacji na plikach zamiast bazy zdarzeń AD (list, delete i policy; ta baza nie ma archiwum)
+          --operator KTO osoba albo numer zadania; wymagane, gdy polecenie działa jako SYSTEM lub konto komputera
           --yes          bez pytania o potwierdzenie
         Hasło do bazy program pyta przy starcie. Można je też podać na wejściu standardowym.
         """;
 
-    private async Task Record(string op, string details, CancellationToken ct) { var d = $"{details}; wykonał: {who}"; await store.LogAsync(op, d, ct); windowsLog($"Utrzymanie [{op}] {d}"); }
+    private string? _operator;
+    private async Task Record(string op, string details, CancellationToken ct, Func<string, Task>? save = null)
+    {
+        var d = $"{details}; wykonał: {_operator ?? who}"; await (save is null ? store.LogAsync(op, d, ct) : save(d));
+        // wpis w bazie już jest; brak kopii w dzienniku Windows nie może przerwać ani udawać, że nic się nie zmieniło
+        try { windowsLog($"Utrzymanie [{op}] {d}"); } catch (Exception ex) { o.WriteLine($"UWAGA: wpis jest w dzienniku bazy, ale nie w dzienniku Windows: {ex.Message}"); }
+    }
+
+    /// <summary>Zadania i zdalne narzędzia działają jako konto komputera albo SYSTEM: bez nazwiska nie wiadomo, kto to zrobił.</summary>
+    private void Identify(Dictionary<string, string> x)
+    {
+        var anonymous = who.EndsWith('$') || who.EndsWith("\\SYSTEM", StringComparison.OrdinalIgnoreCase);
+        if (!x.TryGetValue("--operator", out var p)) { if (anonymous) throw new InvalidOperationException($"polecenie działa na koncie {who}, które nie wskazuje osoby; podaj --operator \"imię i nazwisko albo numer zadania\""); return; }
+        if (p.Trim() is not { Length: >= 3 and <= 100 } n || n.Any(char.IsControl)) throw new InvalidOperationException("--operator: od 3 do 100 znaków");
+        _operator = $"{n} (podane przez operatora; konto {who})";
+    }
 
     /// <summary>Wartość opcji albo null; nieznana opcja to błąd, żeby literówka nie zmieniła zakresu usuwania.</summary>
     internal static Dictionary<string, string> Options(string[] args)
@@ -35,7 +51,7 @@ public sealed class PurgeCommand(IPurgeStore store, TextWriter o, Func<string, s
         for (var i = 0; i < args.Length; i++)
         {
             if (args[i] is "--by-policy" or "--yes" or "--files") { d[args[i]] = ""; continue; }
-            if (args[i] is not ("--before" or "--reason" or "--archive" or "--keep" or "--user")) throw new InvalidOperationException($"nieznana opcja: {args[i]}");
+            if (args[i] is not ("--before" or "--reason" or "--archive" or "--keep" or "--user" or "--operator")) throw new InvalidOperationException($"nieznana opcja: {args[i]}");
             if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal)) throw new InvalidOperationException($"brak wartości po {args[i]}");
             d[args[i]] = args[++i];
         }
@@ -49,6 +65,7 @@ public sealed class PurgeCommand(IPurgeStore store, TextWriter o, Func<string, s
     public async Task<int> RunAsync(string verb, Dictionary<string, string> x, DateTime now, CancellationToken ct)
     {
         var policy = await store.PolicyAsync(ct);
+        if (verb != "list") Identify(x);
         if (verb == "policy")
         {
             var reason = Reason(x);
@@ -58,7 +75,7 @@ public sealed class PurgeCommand(IPurgeStore store, TextWriter o, Func<string, s
             var change = $"archiwum {Text(policy.ArchiveAfterMonths)} -> {Text(p.ArchiveAfterMonths)}, usuwanie {Text(policy.DeleteAfterMonths)} -> {Text(p.DeleteAfterMonths)}";
             o.WriteLine($"Zmiana polityki: {change}");
             if (!x.ContainsKey("--yes") && ask("Zapisać? Wpisz TAK: ")?.Trim() != "TAK") { o.WriteLine("Przerwano, nic nie zmieniono."); return 1; }
-            await store.SetPolicyAsync(p, ct); await Record("retention", $"{change}; powód: {reason}", ct);
+            await Record("retention", $"{change}; powód: {reason}", ct, d => store.SetPolicyAsync(p, "retention", d, ct));
             o.WriteLine("Zapisano."); return 0;
         }
 

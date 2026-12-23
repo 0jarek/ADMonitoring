@@ -250,6 +250,7 @@ cd D:\ADMonitoring\server
 - `list` pokazuje miesiące i liczbę eventów, niczego nie zmienia.
 - `delete` pokazuje, co zniknie, i czeka na przepisanie liczby eventów. Bieżącego miesiąca nie usunie. **Usunięcia nie da się cofnąć.**
 - `policy` zmienia okresy; `never` oznacza „nigdy”.
+- `--operator "Anna Nowak, zadanie 17"` jest wymagane, gdy polecenie zmienia dane i działa jako SYSTEM albo konto komputera (Harmonogram zadań, zdalne narzędzia). Takie konto nie wskazuje osoby. Przy zwykłym uruchomieniu zapisuje się konto Windows.
 - `--files` dodane do każdego z tych poleceń dotyczy bazy plików. Domyślnie operacje na plikach trzymamy rok, bez archiwum.
 
 W panelu, w **Administracja > Retencja i usuwanie**, widać politykę, liczbę miesięcy po okresie i dziennik, w którym każde usunięcie zostaje na stałe.

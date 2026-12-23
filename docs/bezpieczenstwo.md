@@ -39,7 +39,7 @@ Dane usuwa i politykę retencji zmienia wyłącznie polecenie `ADMonitoring.Serv
 - prawa administratora na serwerze ADMonitoring (tylko on może uruchomić program z tego katalogu),
 - hasło roli `admon_purge`, której nie używa żadna usługa. Na PostgreSQL można się nią zalogować tylko z tego serwera.
 
-Rola `admon_purge` nie czyta eventów. Może jedynie wywołać funkcje bazy: policzyć miesiące, usunąć cały miesiąc (nigdy bieżący) i zmienić politykę. Każde użycie z powodem i nazwą konta trafia do dziennika utrzymania i dziennika Windows, przed usunięciem.
+Rola `admon_purge` nie czyta eventów. Może jedynie wywołać funkcje bazy: policzyć miesiące, usunąć cały miesiąc (nigdy bieżący) i zmienić politykę. Każde usunięcie z powodem i nazwą konta trafia do dziennika utrzymania i dziennika Windows, zanim cokolwiek zniknie. Zmiana polityki i wpis o niej to jedna transakcja: bez wpisu nie ma zmiany. Nazwisko z `--operator` podaje sam uruchamiający, program go nie sprawdza.
 
 Aby usunięcie wymagało dwóch osób, hasło `admon_purge` powinien znać ktoś inny niż administrator serwera.
 
@@ -51,7 +51,7 @@ Kto ma prawa administratora na serwerze aplikacji (także Domain Admin jego dome
 
 Co pomaga: ograniczenie liczby administratorów serwera aplikacji i traktowanie go jak kontrolera domeny, kopie zapasowe poza zasięgiem tych osób, wysyłanie kopii eventów do niezależnego systemu. W dzienniku WEC zostają też oryginały z ostatnich 30 dni, na innym serwerze i w innej domenie.
 
-Konto utrzymania jest właścicielem bazy, więc kto je przejmie, też może skasować całe tabele. To samo potrafi administrator bazy. Tego ryzyka nie da się usunąć w tej samej bazie; pomaga tylko kopia poza nią.
+Konto utrzymania jest właścicielem bazy (na SQL Serverze ma `db_owner`), więc kto je przejmie, też może wyłączyć zabezpieczenia i skasować całe tabele. To samo potrafi administrator bazy. Tego ryzyka nie da się usunąć w tej samej bazie; pomaga tylko kopia poza nią.
 
 ### Przejęty panel
 Panel nie ma żadnej drogi do usunięcia ani zmiany eventów, także z uprawnieniami administratora. Kto go przejmie, może jednak czytać wszystkie dane, zmieniać reguły, zamykać alerty i wyłączyć powiadomienia. Zmiany zapisuje dziennik panelu, którego panel nie może poprawić, ale przejęty panel może go pominąć.

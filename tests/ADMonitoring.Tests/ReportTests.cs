@@ -77,6 +77,22 @@ public abstract partial class StoreContract
         Assert.Contains("RCPT TO:<szef@firma.test>", mail); Assert.Contains("application/zip", mail); Assert.DoesNotContain("x@y.test", mail); Assert.All(await s.Panel.DeliveriesAsync(ids, default), d => Assert.Equal("sent", d.Status));
         Assert.False(await s.Panel.AddReportAsync(runs[0] with { Id = "drugi" }, new(), default));
     }
+
+    [SkippableFact]
+    public async Task Delivery_is_saved_with_the_report_and_is_never_left_pending()
+    {
+        var s = await Create(); var now = new DateTime(2026, 12, 20, 12, 0, 0, DateTimeKind.Utc); await using var srv = new FakeServer("smtp"); var ch = NotifyTests.Channels(s.Panel);
+        await ch.SaveAsync(new() { Id = "n-m", Name = "m", Type = "email", Host = "127.0.0.1", Port = srv.Port, Transport = "none", From = "a@b.test", To = ["x@y.test"], Enabled = false }, "t", default);
+        await s.Panel.SetSettingAsync(new(ReportWorker.Prefix + "d1", JsonSerializer.Serialize(new ReportDefinition { Id = "d1", Name = "M", Pack = "sox", Since = now, ChannelId = "n-m", Recipients = ["szef@firma.test"] }, Json.Options), "t", now), default);
+        ReportRun R(string id, DateTime at, string? def) => new() { Id = id, DefinitionId = def, Name = id, Pack = "sox", Domains = "contoso.test", PeriodFrom = at, PeriodTo = at.AddDays(1), CreatedAt = at, CreatedBy = "t", Language = "pl", Summary = "[]", Sha256 = "x" };
+        ReportDelivery D(string id) => new() { RunId = id, Status = "pending", UpdatedAt = now.AddHours(-3) };
+        // błędne zlecenie cofa także raport, więc następny przebieg utworzy oba
+        await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => s.Panel.AddReportAsync(R("zly", now.AddDays(-3), "d1"), new() { Html = [1], Csv = [1] }, default, D("zly") with { Status = "?" })); Assert.Empty(await s.Panel.ReportsAsync(10, default));
+        await s.Panel.AddReportAsync(R("czeka", now.AddDays(-2), "d1"), new() { Html = [1], Csv = [1] }, default, D("czeka")); await s.Panel.AddReportAsync(R("stary", now.AddDays(-8), "d1"), new() { Html = [1], Csv = [1] }, default, D("stary"));
+        for (var i = 0; i < 101; i++) await s.Panel.AddReportAsync(R($"r{i}", now.AddMinutes(-200 + i), null), new() { Html = [1], Csv = [1] }, default);
+        var w = new ReportWorker(s.Panel, new(s.Panel, new(s.Panel)), ch, NotifyTests.Sender, null!, null!, NullLogger<ReportWorker>.Instance); await w.RunAsync(now, TimeZoneInfo.Utc, Contoso, default);
+        var d = (await s.Panel.DeliveriesAsync(["czeka", "stary"], default)).ToDictionary(x => x.RunId); Assert.Equal("sent", d["czeka"].Status); Assert.Equal("failed", d["stary"].Status); Assert.Contains("7 dni", d["stary"].Error); Assert.Single(srv.Got);
+    }
 }
 
 public abstract partial class StoreContract

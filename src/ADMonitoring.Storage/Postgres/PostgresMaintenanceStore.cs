@@ -88,9 +88,10 @@ public sealed class PostgresMaintenanceStore(NpgsqlDataSource main, NpgsqlDataSo
 
     public Task LogAsync(string operation, string details, CancellationToken ct) => WriteLogAsync(main, operation, details, ct);
 
-    internal static async Task WriteLogAsync(NpgsqlDataSource db, string operation, string details, CancellationToken ct)
+    internal static async Task WriteLogAsync(NpgsqlDataSource db, string operation, string details, CancellationToken ct, Func<NpgsqlConnection, Task>? change = null)
     {
         await using var c = await db.OpenConnectionAsync(ct); await using var tx = await c.BeginTransactionAsync(ct);
+        if (change is not null) await change(c);
         await c.ExecuteAsync("LOCK TABLE maintenance_log IN EXCLUSIVE MODE");
         var last = await c.QueryFirstOrDefaultAsync<(long Id, string Hash)>("SELECT id, hash FROM maintenance_log ORDER BY id DESC LIMIT 1");
         var now = new DateTime(DateTime.UtcNow.Ticks / 10 * 10, DateTimeKind.Utc);      // baza trzyma mikrosekundy
@@ -108,7 +109,7 @@ public sealed class PostgresPurgeStore(NpgsqlDataSource main, NpgsqlDataSource? 
     // baza plików nie ma archiwum
     private NpgsqlDataSource Db(bool inArchive) => inArchive ? archive! : main;
     public async Task<RetentionPolicy> PolicyAsync(CancellationToken ct) { await using var c = await main.OpenConnectionAsync(ct); return await c.QuerySingleAsync<RetentionPolicy>("SELECT archive_after_months, delete_after_months FROM retention_policy"); }
-    public async Task SetPolicyAsync(RetentionPolicy p, CancellationToken ct) { await using var c = await main.OpenConnectionAsync(ct); await c.ExecuteAsync("SELECT admon_set_policy(@ArchiveAfterMonths, @DeleteAfterMonths)", p); }
+    public Task SetPolicyAsync(RetentionPolicy p, string operation, string details, CancellationToken ct) => PostgresMaintenanceStore.WriteLogAsync(main, operation, details, ct, c => c.ExecuteAsync("SELECT admon_set_policy(@ArchiveAfterMonths, @DeleteAfterMonths)", p));
     public async Task<IReadOnlyList<MonthCount>> MonthsAsync(bool inArchive, CancellationToken ct) { if (inArchive && archive is null) return []; await using var c = await Db(inArchive).OpenConnectionAsync(ct); return [.. (await c.QueryAsync<(DateTime M, long N)>("SELECT month::timestamp, events FROM admon_purge_months() ORDER BY 1", commandTimeout: 0)).Select(x => new MonthCount(DateOnly.FromDateTime(x.M), x.N))]; }
     public async Task<long> DropMonthAsync(DateOnly month, bool inArchive, CancellationToken ct)
     {

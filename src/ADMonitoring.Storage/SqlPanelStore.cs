@@ -352,12 +352,14 @@ public sealed class SqlPanelStore(DbDataSource main, DbDataSource? archive, ISql
     public Task<IReadOnlyList<ChannelState>> NotificationStateAsync(CancellationToken ct) => Q<ChannelState>("SELECT channel, status, CAST(count(*) AS bigint) AS count, max(updated_at) AS last, max(error) AS error FROM notifications GROUP BY channel, status", null, ct);
 
     private const string RunColumns = "id, definition_id, name, pack, domains, period_from, period_to, created_at, created_by, language, summary, sha256";
-    public async Task<bool> AddReportAsync(ReportRun r, ReportFiles f, CancellationToken ct)
+    public async Task<bool> AddReportAsync(ReportRun r, ReportFiles f, CancellationToken ct, ReportDelivery? delivery = null)
     {
         if (r.DefinitionId is not null && (await ReportPeriodsAsync(r.DefinitionId, ct)).Contains(r.PeriodFrom)) return false;
-        await X($"INSERT INTO report_runs ({RunColumns}, html, csv) VALUES (@Id, @DefinitionId, @Name, @Pack, @Domains, @PeriodFrom, @PeriodTo, @CreatedAt, @CreatedBy, @Language, @Summary, @Sha256, @Html, @Csv)",
-            new { r.Id, r.DefinitionId, r.Name, r.Pack, r.Domains, r.PeriodFrom, r.PeriodTo, r.CreatedAt, r.CreatedBy, r.Language, r.Summary, r.Sha256, f.Html, f.Csv }, ct);
-        return true;
+        await using var c = await main.OpenConnectionAsync(ct); await using var tx = await c.BeginTransactionAsync(ct);
+        await c.ExecuteAsync(new CommandDefinition($"INSERT INTO report_runs ({RunColumns}, html, csv) VALUES (@Id, @DefinitionId, @Name, @Pack, @Domains, @PeriodFrom, @PeriodTo, @CreatedAt, @CreatedBy, @Language, @Summary, @Sha256, @Html, @Csv)",
+            new { r.Id, r.DefinitionId, r.Name, r.Pack, r.Domains, r.PeriodFrom, r.PeriodTo, r.CreatedAt, r.CreatedBy, r.Language, r.Summary, r.Sha256, f.Html, f.Csv }, tx, cancellationToken: ct));
+        if (delivery is not null) await c.ExecuteAsync(new CommandDefinition(InsertDelivery, delivery, tx, cancellationToken: ct));
+        await tx.CommitAsync(ct); return true;
     }
     public Task<IReadOnlyList<ReportRun>> ReportsAsync(int limit, CancellationToken ct) => Q<ReportRun>($"SELECT {RunColumns} FROM report_runs ORDER BY created_at DESC{Page}", new { offset = 0, limit }, ct);
     public async Task<ReportRun?> ReportAsync(string id, CancellationToken ct) => (await Q<ReportRun>($"SELECT {RunColumns} FROM report_runs WHERE id = @id", new { id }, ct)).FirstOrDefault();
@@ -365,11 +367,13 @@ public sealed class SqlPanelStore(DbDataSource main, DbDataSource? archive, ISql
     public Task<IReadOnlyList<DateTime>> ReportPeriodsAsync(string definitionId, CancellationToken ct) => Q<DateTime>("SELECT period_from FROM report_runs WHERE definition_id = @definitionId", new { definitionId }, ct);
     public Task AddSignoffAsync(ReportSignoff s, CancellationToken ct) => X("INSERT INTO report_signoffs (id, run_id, signed_at, user_sid, user_name, decision, note, sha256) VALUES (@Id, @RunId, @SignedAt, @UserSid, @UserName, @Decision, @Note, @Sha256)", s, ct);
     public async Task<IReadOnlyList<ReportSignoff>> SignoffsAsync(IReadOnlyCollection<string> runIds, CancellationToken ct) => runIds.Count == 0 ? [] : await Q<ReportSignoff>($"SELECT * FROM report_signoffs WHERE {d.In("run_id", "@ids")} ORDER BY signed_at", new { ids = d.List(runIds) }, ct);
+    private const string InsertDelivery = "INSERT INTO report_deliveries (run_id, status, attempts, error, updated_at) VALUES (@RunId, @Status, @Attempts, @Error, @UpdatedAt)";
+    public Task<IReadOnlyList<ReportDelivery>> PendingDeliveriesAsync(CancellationToken ct) => Q<ReportDelivery>("SELECT * FROM report_deliveries WHERE status = 'pending' ORDER BY updated_at", null, ct);
     public async Task SaveDeliveryAsync(ReportDelivery v, CancellationToken ct)
     {
         await using var c = await main.OpenConnectionAsync(ct);
         if (await c.ExecuteAsync(new CommandDefinition("UPDATE report_deliveries SET status = @Status, attempts = @Attempts, error = @Error, updated_at = @UpdatedAt WHERE run_id = @RunId", v, cancellationToken: ct)) == 0)
-            await c.ExecuteAsync(new CommandDefinition("INSERT INTO report_deliveries (run_id, status, attempts, error, updated_at) VALUES (@RunId, @Status, @Attempts, @Error, @UpdatedAt)", v, cancellationToken: ct));
+            await c.ExecuteAsync(new CommandDefinition(InsertDelivery, v, cancellationToken: ct));
     }
     public async Task<IReadOnlyList<ReportDelivery>> DeliveriesAsync(IReadOnlyCollection<string> runIds, CancellationToken ct) => runIds.Count == 0 ? [] : await Q<ReportDelivery>($"SELECT * FROM report_deliveries WHERE {d.In("run_id", "@ids")}", new { ids = d.List(runIds) }, ct);
 

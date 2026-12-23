@@ -425,6 +425,8 @@ Kopia zapasowa i antywirus czytają wszystko. Ich odczyty pomija ustawienie w `D
 
 **Z 1.5 do 1.6:** dane po okresie retencji nie usuwają się już same, a w panelu nie ma wniosków o usunięcie. Żeby móc usuwać, uruchom raz [`haslo-czyszczenia.ps1`](#hasło-do-usuwania-danych). Wpis `FourEyes` w ustawieniach nic już nie robi, można go skasować.
 
+**Do 1.11.1:** poprawka alertów masowych na plikach i reguł własnych z progiem: przy nadrabianiu zaległości mogły pominąć całą serię. Jeśli `purge` uruchamia zadanie albo zdalne narzędzie, dopisz [`--operator`](instrukcja.md#retencja-i-usuwanie).
+
 **Do 1.11:** audyt plików jest wyłączony, dopóki nie przejdziesz kroku [5.13](#513-serwery-plików-opcjonalnie). Później przy każdej aktualizacji uruchom też `install-agent-pliki.ps1`.
 
 **Do 1.10:** po pierwszej synchronizacji katalogu mogą pojawić się alerty **Niebezpieczny szablon certyfikatu** dla szablonów, które istnieją od dawna. Każdy pojawia się raz.

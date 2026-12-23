@@ -42,7 +42,8 @@ public sealed record MonthCount(DateOnly Month, long Events);
 public interface IPurgeStore
 {
     Task<RetentionPolicy> PolicyAsync(CancellationToken ct);
-    Task SetPolicyAsync(RetentionPolicy policy, CancellationToken ct);
+    /// <summary>Zmiana i wpis o niej w jednej transakcji: nie ma zmiany bez śladu.</summary>
+    Task SetPolicyAsync(RetentionPolicy policy, string operation, string details, CancellationToken ct);
     Task<IReadOnlyList<MonthCount>> MonthsAsync(bool archive, CancellationToken ct);
     Task<long> DropMonthAsync(DateOnly month, bool archive, CancellationToken ct);
     Task LogAsync(string operation, string details, CancellationToken ct);

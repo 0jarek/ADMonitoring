@@ -269,16 +269,13 @@ public sealed partial class AlertEngine(IPanelStore store, NameResolver names, I
             if (hits.Count == 0) return;
             // po błędzie ten sam zakres przychodzi drugi raz, więc event dopisujemy tylko raz
             var buf = kept.Hits; var known = buf.Select(e => e.Id).ToHashSet(); var first = hits.Where(e => !known.Contains(e.Id)).Select(e => e.Id).ToHashSet(); buf.AddRange(hits.Where(e => first.Contains(e.Id)).Select(e => e with { Data = "{}" }));
-            var newest = buf.Max(e => e.Time); buf.RemoveAll(e => e.Time < newest.AddMinutes(-2 * t.Minutes));
-            // limit na grupę: głośne konto nie wypiera eventów cichego
-            foreach (var g in buf.GroupBy(e => RuleMatcher.Key(e, t.GroupBy, ctx)).Where(g => g.Count() > CustomRules.MaxThreshold).ToList()) { var drop = g.OrderByDescending(e => e.Time).Skip(CustomRules.MaxThreshold).Select(e => e.Id).ToHashSet(); buf.RemoveAll(e => drop.Contains(e.Id)); }
-            if (buf.Count > MaxBuffer) { log.LogWarning("Reguła własna {Name}: ponad {Max} eventów w oknie, najstarsze pominięte.", r.Name, MaxBuffer); buf.RemoveRange(0, buf.Count - MaxBuffer); }
+            var oldest = hits.Min(e => e.Time);
             var added = hits.Select(e => e.Id).ToHashSet();
             int Size(List<EventFull> x) => t.Distinct is null ? x.Count : x.Select(e => RuleMatcher.Key(e, t.Distinct, ctx)).Distinct().Count();
             foreach (var g in buf.GroupBy(e => RuleMatcher.Key(e, t.GroupBy, ctx)).Where(g => g.Any(e => added.Contains(e.Id))))
             {
                 if (!kept.Series.TryGetValue(g.Key, out var series)) kept.Series[g.Key] = series = [];
-                series.RemoveAll(x => x.Last < newest.AddMinutes(-3 * t.Minutes));
+                series.RemoveAll(x => x.Last < oldest.AddMinutes(-3 * t.Minutes));
                 foreach (var win in Split([.. g.OrderBy(e => e.Time)], t, Size, series.Select(x => x.Start)).Where(w => w.Any(e => added.Contains(e.Id))))
                 {
                     var one = series.FirstOrDefault(x => t.Count == 1 ? x.Start <= win[0].Time && win[0].Time <= x.Start.AddMinutes(t.Minutes) : win[0].Time <= x.Last && win[^1].Time >= x.Start);
@@ -298,6 +295,11 @@ public sealed partial class AlertEngine(IPanelStore store, NameResolver names, I
                         t.GroupBy == "actor" ? win[0].ActorSid : t.GroupBy == "target" ? win[0].TargetSid : null, label, one.Start, one.Last, one.Count, new(Range(win, q)) { ["from"] = one.Start.AddSeconds(-1).ToString("O") }, now, ct, r.Severity);
                 }
             }
+            // skracanie dopiero po ocenie i od najstarszego z nowych eventów: przy nadrabianiu zaległości cała seria może być starsza niż ostatni event
+            buf.RemoveAll(e => e.Time < oldest.AddMinutes(-2 * t.Minutes));
+            // limit na grupę: głośne konto nie wypiera eventów cichego
+            foreach (var g in buf.GroupBy(e => RuleMatcher.Key(e, t.GroupBy, ctx)).Where(g => g.Count() > CustomRules.MaxThreshold).ToList()) { var drop = g.OrderByDescending(e => e.Id).Skip(CustomRules.MaxThreshold).Select(e => e.Id).ToHashSet(); buf.RemoveAll(e => drop.Contains(e.Id)); }
+            if (buf.Count > MaxBuffer) { log.LogWarning("Reguła własna {Name}: ponad {Max} eventów w oknie, najstarsze pominięte.", r.Name, MaxBuffer); buf.RemoveRange(0, buf.Count - MaxBuffer); }
         }
     }
 

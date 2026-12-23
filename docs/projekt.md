@@ -45,7 +45,7 @@ Na żywo w środowisku testowym, 2026-12-11 (PostgreSQL 18, serwer WEC i serwer 
 | Odczyt pliku z folderu pod nadzorem (1.11) | alert dla osoby spoza grupy; usunięcie pliku przez członka grupy alertu nie tworzy |
 | Rola tylko dla jednej domeny | operator z rolą w jednej domenie obsłuży alert i wyeksportuje CSV, w innej domenie dostaje 403 |
 
-Testy automatyczne: 212, w tym ten sam zestaw dla PostgreSQL 18 i SQL Server 2022.
+Testy automatyczne: 224, w tym ten sam zestaw dla PostgreSQL 18 i SQL Server 2022.
 
 Niesprawdzone na żywo: archiwizacja i usuwanie na danych testowych (są za młode; sprawdzają to testy), archiwizacja dziennika WEC dokładnie w chwili odczytu, kasowanie archiwów WEC po 30 dniach, dłuższa awaria serwera WEC.
 

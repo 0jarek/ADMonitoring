@@ -203,8 +203,8 @@ public interface IPanelStore
     Task ExpireNotificationsAsync(DateTime before, DateTime now, CancellationToken ct);
     Task<IReadOnlyList<ChannelState>> NotificationStateAsync(CancellationToken ct);
 
-    /// <summary>false: raport tej definicji za ten okres już jest.</summary>
-    Task<bool> AddReportAsync(ReportRun r, ReportFiles f, CancellationToken ct);
+    /// <summary>false: raport tej definicji za ten okres już jest. Zlecenie wysyłki powstaje w tej samej transakcji.</summary>
+    Task<bool> AddReportAsync(ReportRun r, ReportFiles f, CancellationToken ct, ReportDelivery? delivery = null);
     Task<IReadOnlyList<ReportRun>> ReportsAsync(int limit, CancellationToken ct);
     Task<ReportRun?> ReportAsync(string id, CancellationToken ct);
     Task<ReportFiles?> ReportFilesAsync(string id, CancellationToken ct);
@@ -213,6 +213,7 @@ public interface IPanelStore
     Task AddSignoffAsync(ReportSignoff s, CancellationToken ct);
     Task<IReadOnlyList<ReportSignoff>> SignoffsAsync(IReadOnlyCollection<string> runIds, CancellationToken ct);
     Task SaveDeliveryAsync(ReportDelivery d, CancellationToken ct);
+    Task<IReadOnlyList<ReportDelivery>> PendingDeliveriesAsync(CancellationToken ct);
     Task<IReadOnlyList<ReportDelivery>> DeliveriesAsync(IReadOnlyCollection<string> runIds, CancellationToken ct);
 
     Task AuditAsync(string? userSid, string userName, string? ip, string action, string details, CancellationToken ct);

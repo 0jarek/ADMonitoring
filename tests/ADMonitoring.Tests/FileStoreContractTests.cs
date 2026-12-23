@@ -151,4 +151,52 @@ public abstract partial class StoreContract
         await s.Ingest.InsertAsync([.. Enumerable.Range(6000, 220).Select(i => F(i, FileActions.Deleted, $@"D:\Dane\{i}.txt", T0.AddMinutes(9).AddSeconds((i - 6000) / 10.0), Jan))], default);
         var two = (await Alerts(s, T0.AddMinutes(21))).OrderBy(x => x.FirstEvent).ToList(); Assert.Equal([300L, 220L], two.Select(x => (long)x.EventCount)); Assert.Equal(T0.AddMinutes(9), two[1].FirstEvent);
     }
+
+    // ---------- audyt 1.11: wynik alertów masowych nie może zależeć od podziału operacji na strony
+
+    /// <summary>Te same operacje: w jednej stronie, w stronach po 97, i po 97 z restartem usługi przed każdą.</summary>
+    private async Task Waves(FileOp[] ops, DateTime now, string rule, params int[] want)
+    {
+        foreach (var (size, restart) in new[] { (int.MaxValue, false), (97, false), (97, true) })
+        {
+            var s = await CreateFiles(); FileAlertEngine New() => new(s.Panel, new(s.Files), null, NullLogger<FileAlertEngine>.Instance); var e = New();
+            foreach (var part in ops.Chunk(size)) { await s.Ingest.InsertAsync(part, default); if (restart) e = New(); await Alerts(s, now, e); }
+            Assert.Equal(want, (await Alerts(s, now, e)).Where(a => a.Rule == rule).OrderBy(a => a.FirstEvent).Select(a => (int)a.EventCount));
+        }
+    }
+    private static FileOp[] Wave(int id, int n, double minute, string act = FileActions.Modified, string server = "fs01.contoso.test") => [.. Enumerable.Range(id, n).Select(i => F(i, act, $@"D:\Dane\{i}.txt", T0.AddMinutes(minute).AddMilliseconds((i - id) * 100), server: server))];
+
+    [SkippableFact] public Task Files_two_waves_are_two_alerts() => Waves([.. Wave(1, 210, 0), .. Wave(301, 210, 9)], T0.AddMinutes(11), "files_mass_change", 210, 210);
+    [SkippableFact] public Task Files_wave_is_not_lost_when_a_later_operation_follows() => Waves([.. Wave(1, 210, 0), .. Wave(301, 1, 14)], T0.AddMinutes(15), "files_mass_change", 210);
+    [SkippableFact] public Task Files_waves_of_reads_and_denials() => ReadsAndDenials();
+    private async Task ReadsAndDenials()
+    {
+        await Waves([.. Wave(1, 110, 0, FileActions.Read), .. Wave(301, 120, 25, FileActions.Read), .. Wave(601, 1, 60, FileActions.Read)], T0.AddMinutes(61), "files_mass_read", 110, 120);
+        await Waves([.. Wave(1, 25, 0, FileActions.Denied), .. Wave(301, 30, 25, FileActions.Denied), .. Wave(601, 1, 60, FileActions.Denied)], T0.AddMinutes(61), "files_denied", 25, 30);
+    }
+    // drugi serwer nadrabia zaległości: jego fala przychodzi po nowszych operacjach tej samej osoby
+    [SkippableFact] public Task Files_late_wave_from_another_server() => Waves([.. Wave(1, 150, 60), .. Wave(301, 210, 0, server: "fs02.contoso.test"), .. Wave(601, 1, 61)], T0.AddMinutes(62), "files_mass_change", 210);
+
+    [SkippableFact]
+    public async Task Policy_change_without_a_log_entry_is_rolled_back()
+    {
+        var s = await CreateFiles(); var m = await Create(); var now = DateTime.UtcNow; string[] args = ["--keep", "6", "--reason", "powód testu", "--yes"];
+        await Exec("files-owner", $"{(this is SqlServerStoreTests ? "DENY INSERT ON maintenance_log TO" : "REVOKE INSERT ON maintenance_log FROM")} admon_purge"); await Exec("owner", $"{(this is SqlServerStoreTests ? "DENY INSERT ON maintenance_log TO" : "REVOKE INSERT ON maintenance_log FROM")} admon_purge");
+        PurgeCommand Cmd(IPurgeStore p) => new(p, new StringWriter(), _ => null, _ => { }, @"LAB\ala");
+        await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => Cmd(s.Purge).RunAsync("policy", PurgeCommand.Options([.. args, "--files"]), now, default)); Assert.Equal(new(null, 12), await s.Files.PolicyAsync(default));
+        await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => Cmd(m.Purge).RunAsync("policy", PurgeCommand.Options([.. args, "--archive", "3"]), now, default)); Assert.Equal(new(12, 24), await m.Panel.PolicyAsync(default));
+    }
+
+    [SkippableFact]
+    public async Task Computer_account_must_name_the_operator()
+    {
+        var s = await CreateFiles(); var o = new StringWriter(); string[] args = ["--files", "--keep", "6", "--reason", "powód testu", "--yes"];
+        // niedostępny dziennik Windows nie przerywa: ślad jest w bazie
+        PurgeCommand Cmd(string who) => new(s.Purge, o, _ => null, _ => throw new InvalidOperationException("brak dziennika"), who);
+        foreach (var who in new[] { @"LAB\SRV01$", @"NT AUTHORITY\SYSTEM" }) await Assert.ThrowsAsync<InvalidOperationException>(() => Cmd(who).RunAsync("policy", PurgeCommand.Options(args), DateTime.UtcNow, default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Cmd(@"LAB\SRV01$").RunAsync("policy", PurgeCommand.Options([.. args, "--operator", "a\nb"]), DateTime.UtcNow, default)); Assert.Equal(new(null, 12), await s.Files.PolicyAsync(default));
+        Assert.Equal(0, await Cmd(@"LAB\SRV01$").RunAsync("list", PurgeCommand.Options(["--files"]), DateTime.UtcNow, default));
+        Assert.Equal(0, await Cmd(@"LAB\SRV01$").RunAsync("policy", PurgeCommand.Options([.. args, "--operator", "Anna Nowak, zadanie 17"]), DateTime.UtcNow, default)); Assert.Contains("nie w dzienniku Windows", o.ToString());
+        var last = (await s.Files.MaintenanceLogAsync(default)); Assert.True(LogChain.IsIntact(last)); Assert.Contains("Anna Nowak, zadanie 17", last[^1].Details); Assert.Contains(@"LAB\SRV01$", last[^1].Details);
+    }
 }

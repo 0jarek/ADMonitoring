@@ -32,16 +32,17 @@ public sealed class ReportWorker(IPanelStore store, ReportBuilder builder, Notif
             try
             {
                 var (run, files) = await builder.BuildAsync(d, due[0].From, due[0].To, doms, "harmonogram", true, true, doms.Count == known.Count, now, ct);
-                if (await store.AddReportAsync(run, files, ct) && d.ChannelId is not null && d.Recipients.Length > 0) await store.SaveDeliveryAsync(new() { RunId = run.Id, Status = "pending", UpdatedAt = now.AddHours(-1) }, ct);
+                await store.AddReportAsync(run, files, ct, d.ChannelId is not null && d.Recipients.Length > 0 ? new() { RunId = run.Id, Status = "pending", UpdatedAt = now.AddHours(-1) } : null);
                 _failed.Remove(d.Id); log.LogInformation("Raport {Name} za {From:yyyy-MM-dd} gotowy ({Id}).", d.Name, due[0].From, run.Id);
             }
             catch (Exception ex) when (!ct.IsCancellationRequested) { _failed[d.Id] = now.AddMinutes(15); log.LogError(ex, "Raport {Name}: nie udało się utworzyć, ponowienie za 15 minut.", d.Name); }
         }
 
-        var runs = (await store.ReportsAsync(100, ct)).Where(r => r.DefinitionId is not null && r.CreatedAt > now.AddDays(-7)).ToList();
-        foreach (var v in (await store.DeliveriesAsync([.. runs.Select(r => r.Id)], ct)).Where(v => v.Status == "pending" && v.UpdatedAt <= now.AddMinutes(-Math.Min(60, 5 * v.Attempts))))
+        foreach (var v in (await store.PendingDeliveriesAsync(ct)).Where(v => v.UpdatedAt <= now.AddMinutes(-Math.Min(60, 5 * v.Attempts))))
         {
-            var r = runs.First(x => x.Id == v.RunId); var d = defs.FirstOrDefault(x => x.Id == r.DefinitionId); string? error = null;
+            if (await store.ReportAsync(v.RunId, ct) is not { } r) continue;
+            if (r.CreatedAt < now.AddDays(-7)) { await store.SaveDeliveryAsync(v with { Status = "failed", Error = $"minęło 7 dni, bez dalszych prób{(v.Error is null ? "" : $"; ostatni błąd: {v.Error}")}".Clip(500), UpdatedAt = now }, ct); continue; }
+            var d = defs.FirstOrDefault(x => x.Id == r.DefinitionId); string? error = null;
             try
             {
                 var ch = d?.ChannelId is null ? null : (await channels.AllAsync(ct)).FirstOrDefault(x => x.Id == d.ChannelId && x.Type == "email"); if (ch is null) throw new InvalidOperationException("nie ma już kanału e-mail albo definicji raportu");

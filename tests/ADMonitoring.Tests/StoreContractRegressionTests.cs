@@ -181,6 +181,20 @@ public abstract partial class StoreContract
         Assert.NotNull(CustomRules.Validate(new() { Name = "x", Match = new() { EventIds = [4625] }, Threshold = new(20_001, 60, "actor", null) }));
     }
 
+    // po przerwie jedna strona obejmuje godziny: seria starsza niż ostatni event nie może zniknąć przed oceną
+    [SkippableFact]
+    public async Task Threshold_series_is_not_lost_when_a_later_event_follows()
+    {
+        foreach (var split in new[] { false, true })
+        {
+            var s = await Create(); var now = Now(); var t = now.AddHours(-3); long id = 1; var e = Engine(s.Panel);
+            await Save(s, new() { Id = "c-t", Name = "Seria", Match = new() { EventIds = [4625] }, Threshold = new(5, 10, "actor", null) });
+            var ev = new[] { 0, 1, 2, 3, 4, 60, 61, 62, 63, 64, 150 }.Select(m => Fail(id++, t.AddMinutes(m), "cel", sid: "S-cel")).ToArray();
+            foreach (var part in ev.Chunk(split ? 3 : 100)) { await s.Ingest.InsertAsync(part, default); await Drain(e, now); }
+            Assert.Equal([5, 5], (await Alerts(s, "c-t")).Select(a => (int)a.EventCount));
+        }
+    }
+
     [SkippableFact]
     public async Task Retry_after_an_error_does_not_count_events_twice()
     {

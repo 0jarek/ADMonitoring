@@ -59,7 +59,9 @@ public sealed class FileAlertEngine(IPanelStore store, FileFeature feature, AdLo
     private static readonly HashSet<string> Destructive = [FileActions.Modified, FileActions.Deleted, FileActions.Renamed];
     // ostatnie operacje każdej osoby dla reguł masowych; po starcie odtwarzane z bazy
     private readonly Dictionary<string, List<(long Id, DateTime Time, string Path)>> _recent = [];
-    private readonly Dictionary<string, (DateTime Start, DateTime Last)> _series = [];
+    /// <summary>Seria, o której powstał alert. Key się nie zmienia, bo jest w kluczu alertu; spóźnione operacje mogą przesunąć Start wstecz.</summary>
+    private sealed class Wave(DateTime key) { public DateTime Key { get; } = key; public DateTime Start { get; set; } = key; public DateTime Last { get; set; } = key; }
+    private readonly Dictionary<string, List<Wave>> _waves = [];
     private long _pos = -1;
     private int _failedRuns;
 
@@ -79,6 +81,7 @@ public sealed class FileAlertEngine(IPanelStore store, FileFeature feature, AdLo
 
         Remember(fresh, mass);
         foreach (var (rule, c, match) in mass.Where(m => m.Item2.Enabled)) await Unit(rule, () => Mass(rule, c, [.. fresh.Where(match)], now, ct));
+        Forget(fresh, mass);
         if (cfg["files_watched"].Enabled) await Unit("obserwowane foldery", () => Watched(fresh, WatchedFolder.Parse(settings.GetValueOrDefault(WatchedFolder.Key)), now, ct));
         if (cfg["files_broad_access"].Enabled) await Unit("szerokie uprawnienia", () => Broad(fresh, now, ct));
         if (cfg["files_audit_off"].Enabled) await Unit("audyt plików", () => AuditOff(fresh, now, ct));
@@ -112,44 +115,67 @@ public sealed class FileAlertEngine(IPanelStore store, FileFeature feature, AdLo
                 if (!_recent.TryGetValue(g.Key, out var l)) _recent[g.Key] = l = [];
                 // po błędzie ten sam zakres przychodzi drugi raz
                 var known = l.Select(x => x.Id).ToHashSet(); l.AddRange(g.Where(e => !known.Contains(e.Id)).Select(e => (e.Id, e.Time, $"{e.Server}|{e.Path}".ToLowerInvariant())));
-                l.Sort((a, b) => a.Time.CompareTo(b.Time)); var newest = l[^1].Time;
-                l.RemoveAll(x => x.Time < newest.AddMinutes(-2 * Math.Max(1, c.Minutes))); if (l.Count > MaxPerActor) l.RemoveRange(0, l.Count - MaxPerActor);
+                l.Sort((a, b) => a.Time.CompareTo(b.Time));
             }
         if (_recent.Count > 10_000) foreach (var k in _recent.OrderBy(x => x.Value[^1].Time).Take(_recent.Count - 10_000).Select(x => x.Key).ToList()) _recent.Remove(k);
     }
 
-    /// <summary>Okno, w którym liczba różnych plików osiąga próg; dopóki seria trwa, rośnie ten sam alert.</summary>
+    /// <summary>
+    /// Skraca historię, zawsze dopiero po ocenie: przy nadrabianiu zaległości jedna strona obejmuje godziny i cała fala może być starsza niż ostatni wpis.
+    /// Granicę liczymy od najstarszej z nowych operacji, bo serwery nadrabiają w różnym tempie i reszta spóźnionej fali może dopiero przyjść.
+    /// </summary>
+    private void Forget(List<FileRow> rows, (string Rule, RuleConfig Config, Func<FileRow, bool> Match)[] mass)
+    {
+        foreach (var (rule, c, match) in mass)
+            foreach (var g in rows.Where(match).GroupBy(e => $"{rule}|{Actor(e)}"))
+            {
+                if (!_recent.TryGetValue(g.Key, out var l)) continue;
+                var from = g.Min(e => e.Time).AddMinutes(-2 * Math.Max(1, c.Minutes)); l.RemoveAll(x => x.Time < from);
+                if (l.Count > MaxPerActor) { var id = l.Select(x => x.Id).Order().ElementAt(l.Count - MaxPerActor); l.RemoveAll(x => x.Id < id); }
+            }
+    }
+
+    /// <summary>Rozłączne serie, w których liczba różnych plików osiąga próg; dopóki seria trwa, rośnie ten sam alert. Wynik nie zależy od podziału operacji na strony.</summary>
+    private static List<(DateTime Start, DateTime Last)> Waves(List<(long Id, DateTime Time, string Path)> l, RuleConfig c)
+    {
+        var r = new List<(DateTime Start, DateTime Last)>(); var seen = new Dictionary<string, int>(); var window = TimeSpan.FromMinutes(c.Minutes);
+        for (int a = 0, b = 0; b < l.Count; b++)
+        {
+            seen[l[b].Path] = seen.GetValueOrDefault(l[b].Path) + 1;
+            while (l[b].Time - l[a].Time > window) { if (--seen[l[a].Path] == 0) seen.Remove(l[a].Path); a++; }
+            if (seen.Count < c.Threshold) continue;
+            if (r.Count > 0 && l[a].Time <= r[^1].Last + window) r[^1] = (r[^1].Start, l[b].Time); else r.Add((l[a].Time, l[b].Time));
+        }
+        return r;
+    }
+
     private async Task Mass(string rule, RuleConfig c, List<FileRow> fresh, DateTime now, CancellationToken ct)
     {
-        foreach (var g in fresh.GroupBy(Actor))
+        foreach (var all in fresh.GroupBy(Actor))
         {
-            var key = $"{rule}|{g.Key}"; if (!_recent.TryGetValue(key, out var l)) continue;
-            var seen = new Dictionary<string, int>(); int a = 0; DateTime? start = null, last = null;
-            for (var b = 0; b < l.Count; b++)
+            var key = $"{rule}|{all.Key}"; if (!_recent.TryGetValue(key, out var l)) continue;
+            foreach (var (start, last) in Waves(l, c))
             {
-                seen[l[b].Path] = seen.GetValueOrDefault(l[b].Path) + 1;
-                while (l[b].Time - l[a].Time > TimeSpan.FromMinutes(c.Minutes)) { if (--seen[l[a].Path] == 0) seen.Remove(l[a].Path); a++; }
-                // okno zaczęte po końcu poprzedniej serii to nowa seria, nie dalszy ciąg
-                if (seen.Count >= c.Threshold) { if (start is null || l[a].Time > last) start = l[a].Time; last = l[b].Time; }
+                var g = all.Where(e => e.Time >= start && e.Time <= last).ToList(); if (g.Count == 0) continue;       // seria tylko z wcześniejszych przebiegów
+                if (!_waves.TryGetValue(key, out var known)) _waves[key] = known = [];
+                var w = known.FirstOrDefault(x => start <= x.Last.AddMinutes(c.Minutes) && last >= x.Start.AddMinutes(-c.Minutes)); if (w is null) known.Add(w = new(start));
+                if (start < w.Start) w.Start = start; if (last > w.Last) w.Last = last;
+                var to = w.Last.AddSeconds(1); var e = g[0];
+                string[] acts = rule switch { "files_mass_change" => [.. Destructive], "files_mass_read" => [FileActions.Read], _ => [FileActions.Denied] };
+                var q = new FileQuery { Domains = [.. g.Select(x => x.Domain).Distinct()], From = w.Start, To = to, Actions = acts, ActorSid = e.ActorSid, Actor = e.ActorSid is null ? Who(e) : null };
+                var top = (await files.TopAsync(q, "actor", 1, ct)).FirstOrDefault(); if (top is null) continue;
+                var n = top.Files; var where = string.Join(", ", g.Select(x => $"{Short(x)}: {Folder(x.Path)}").Distinct().Take(5));
+                var title = rule switch
+                {
+                    "files_mass_change" => new Txt($"{Who(e)}: masowa zmiana lub usuwanie, plików: {n}", $"{Who(e)}: mass change or deletion, files: {n}"),
+                    "files_mass_read" => new Txt($"{Who(e)}: masowy odczyt, plików: {n}", $"{Who(e)}: mass read, files: {n}"),
+                    _ => new Txt($"{Who(e)}: odmowy dostępu, plików: {n}", $"{Who(e)}: access denied, files: {n}"),
+                };
+                await Raise(rule, $"{all.Key}|{w.Key:yyyyMMddHHmmss}", e.Domain, title, new Txt("Foldery: ", "Folders: ") + where + ". " + By(e), e, w.Start, w.Last, (int)Math.Min(int.MaxValue, top.Count),
+                    new() { ["actorSid"] = e.ActorSid ?? "", ["actor"] = e.ActorSid is null ? Who(e) : "", ["action"] = string.Join(',', acts), ["from"] = w.Start.AddSeconds(-1).ToString("O"), ["to"] = to.ToString("O") }, now, ct);
             }
-            if (start is null || last < g.Min(e => e.Time)) continue;       // próg przekroczyły tylko operacje z wcześniejszego przebiegu
-            if (_series.TryGetValue(key, out var s) && start <= s.Last.AddMinutes(c.Minutes)) start = s.Start;
-            _series[key] = (start.Value, last!.Value);
-            var to = last.Value.AddSeconds(1); var e = g.First();
-            string[] acts = rule switch { "files_mass_change" => [.. Destructive], "files_mass_read" => [FileActions.Read], _ => [FileActions.Denied] };
-            var q = new FileQuery { Domains = [.. g.Select(x => x.Domain).Distinct()], From = start, To = to, Actions = acts, ActorSid = e.ActorSid, Actor = e.ActorSid is null ? Who(e) : null };
-            var top = (await files.TopAsync(q, "actor", 1, ct)).FirstOrDefault(); if (top is null) continue;
-            var n = top.Files; var where = string.Join(", ", g.Select(x => $"{Short(x)}: {Folder(x.Path)}").Distinct().Take(5));
-            var title = rule switch
-            {
-                "files_mass_change" => new Txt($"{Who(e)}: masowa zmiana lub usuwanie, plików: {n}", $"{Who(e)}: mass change or deletion, files: {n}"),
-                "files_mass_read" => new Txt($"{Who(e)}: masowy odczyt, plików: {n}", $"{Who(e)}: mass read, files: {n}"),
-                _ => new Txt($"{Who(e)}: odmowy dostępu, plików: {n}", $"{Who(e)}: access denied, files: {n}"),
-            };
-            await Raise(rule, $"{g.Key}|{start:yyyyMMddHHmmss}", e.Domain, title, new Txt("Foldery: ", "Folders: ") + where + ". " + By(e), e, start.Value, last.Value, (int)Math.Min(int.MaxValue, top.Count),
-                new() { ["actorSid"] = e.ActorSid ?? "", ["actor"] = e.ActorSid is null ? Who(e) : "", ["action"] = string.Join(',', acts), ["from"] = start.Value.AddSeconds(-1).ToString("O"), ["to"] = to.ToString("O") }, now, ct);
         }
-        foreach (var k in _series.Where(x => x.Value.Last < now - MaxAge).Select(x => x.Key).ToList()) _series.Remove(k);
+        foreach (var (k, v) in _waves.ToList()) { v.RemoveAll(x => x.Last < now - MaxAge); if (v.Count == 0) _waves.Remove(k); }
     }
     private static string Folder(string p) => p.LastIndexOf('\\') is > 0 and var i ? p[..i] : p;
 
