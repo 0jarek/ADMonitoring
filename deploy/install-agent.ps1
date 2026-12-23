@@ -1,4 +1,4 @@
-<# Agent na serwerze WEC. Konto: gMSA z prawem odczytu dziennika Forwarded Events i archiwów, bez praw administratora. #>
+﻿<# Agent na serwerze WEC. Konto: gMSA z prawem odczytu dziennika Forwarded Events i archiwów, bez praw administratora. #>
 param([Parameter(Mandatory)][string]$Zip, [Parameter(Mandatory)][string]$Account, [string]$ArchiveDir = 'D:\WEC', [string]$SyncName = 'ADMonitoring-Sync', [string]$Settings = '', [string]$Dir = 'D:\ADMonitoring\agent', [string]$Data = 'D:\ADMonitoring\agent-data')
 . "$PSScriptRoot\common.ps1"
 try {

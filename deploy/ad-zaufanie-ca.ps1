@@ -1,4 +1,4 @@
-<# Uruchomić na kontrolerze domeny głównej KAŻDEGO lasu innego niż las z CA, jako Enterprise Admin.
+﻿<# Uruchomić na kontrolerze domeny głównej KAŻDEGO lasu innego niż las z CA, jako Enterprise Admin.
    Publikuje CA jako zaufany root i w NTAuth, co jest potrzebne do logowania konta synchronizacji certyfikatem.
    UWAGA: od tej chwili ten, kto kontroluje to CA, może wystawić certyfikat logowania także do tego lasu. Chroń CA jak kontroler domeny. #>
 param([Parameter(Mandatory)][string]$CaCert, [string]$RemoveSubjectLike = '')

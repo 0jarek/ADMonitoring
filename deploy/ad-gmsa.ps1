@@ -1,4 +1,4 @@
-<# Uruchomić na kontrolerze domeny jako Domain Admin. Tworzy konto gMSA i ustawia SPN.
+﻿<# Uruchomić na kontrolerze domeny jako Domain Admin. Tworzy konto gMSA i ustawia SPN.
    Przykład: ad-gmsa.ps1 -Name gmsa-admon -Computer <SERWER> -Spn HTTP/<SERWER.domena>,HTTP/<SERWER>
    -LabKds: klucz KDS ważny od razu. Tylko w środowisku testowym z jednym DC; w produkcji klucz musi mieć 10 h na replikację. #>
 param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][string]$Computer, [string[]]$Spn = @(), [string]$Description = 'ADMonitoring', [switch]$LabKds)

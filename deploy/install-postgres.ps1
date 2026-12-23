@@ -1,4 +1,4 @@
-<# PostgreSQL z paczki binarnej, usługa na gMSA, logowanie wyłącznie przez Kerberos (SSPI) i tylko z tego serwera.
+﻿<# PostgreSQL z paczki binarnej, usługa na gMSA, logowanie wyłącznie przez Kerberos (SSPI) i tylko z tego serwera.
    Usługi nie używają żadnego hasła; hasło ma tylko rola admon_purge do ręcznego usuwania danych (haslo-czyszczenia.ps1). Każda usługa ma własne konto i własną rolę:
      admon_ingest tylko dopisuje, admon_panel tylko czyta eventy, admon_owner (utrzymanie) jest właścicielem.
    Superużytkownik postgres nie ma wpisu w pg_hba.conf, więc nikt się na niego nie zaloguje.

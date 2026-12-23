@@ -1,4 +1,4 @@
-<# Ustawia hasło roli admon_purge, na której działa polecenie „ADMonitoring.Server.exe purge” (usuwanie danych i zmiana polityki retencji).
+﻿<# Ustawia hasło roli admon_purge, na której działa polecenie „ADMonitoring.Server.exe purge” (usuwanie danych i zmiana polityki retencji).
    Uruchom na serwerze bazy PostgreSQL po zainstalowaniu serwera ADMonitoring; ponowne uruchomienie zmienia hasło.
    Domyślnie hasło powstaje losowo i jest pokazane raz. -Ask: wpiszesz własne (co najmniej 16 znaków ASCII).
    Zapisz je w sejfie haseł. Najlepiej, gdy zna je ktoś inny niż administrator serwera: wtedy usunięcie danych wymaga obu osób.

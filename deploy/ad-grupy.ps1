@@ -1,4 +1,4 @@
-<# Uruchomić na kontrolerze domeny, z której logują się użytkownicy panelu. Tworzy dwie grupy dostępu. #>
+﻿<# Uruchomić na kontrolerze domeny, z której logują się użytkownicy panelu. Tworzy dwie grupy dostępu. #>
 param([string]$Path = '', [string]$UserGroup = 'ADMonitoring', [string]$AdminGroup = 'ADMonitoring-Admins')
 $ErrorActionPreference = 'Stop'
 try {

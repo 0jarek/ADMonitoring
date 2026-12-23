@@ -1,4 +1,4 @@
-# Wspólne funkcje instalatorów (PowerShell 5.1)
+﻿# Wspólne funkcje instalatorów (PowerShell 5.1)
 $ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @'
 using System; using System.Runtime.InteropServices; using System.Security.Principal;

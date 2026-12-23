@@ -1,4 +1,4 @@
-<# Uruchomić jako Enterprise Admin w lesie z Enterprise CA. Tworzy dwa szablony i publikuje je na CA:
+﻿<# Uruchomić jako Enterprise Admin w lesie z Enterprise CA. Tworzy dwa szablony i publikuje je na CA:
    - ADMonitoring-Komputer: TLS serwera i klienta (WEF, agent, panel)
    - ADMonitoring-Sync: tylko uwierzytelnianie klienta, dla synchronizacji katalogu
    Nazwę podaje wnioskodawca (maszyny z domen bez zaufania), dlatego prawo Enroll mają WYŁĄCZNIE Domain Admins i Enterprise Admins.

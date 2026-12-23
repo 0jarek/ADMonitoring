@@ -1,4 +1,4 @@
-<# Certyfikat z Enterprise CA dla maszyny spoza jej lasu. Klucz prywatny powstaje na tej maszynie, nie da się go wyeksportować i nigdy jej nie opuszcza.
+﻿<# Certyfikat z Enterprise CA dla maszyny spoza jej lasu. Klucz prywatny powstaje na tej maszynie, nie da się go wyeksportować i nigdy jej nie opuszcza.
    1. na maszynie:      cert-wniosek.ps1 -New -Name SERWER.domena -Dir C:\cert
    2. w lesie z CA, jako Domain Admin:  certreq -submit -config "<serwer CA>\<nazwa CA>" -attrib "CertificateTemplate:ADMonitoringKomputer" wniosek.req cert.cer
    -Tpm: klucz w układzie TPM (Microsoft Platform Crypto Provider, RSA 2048); nie da się go skopiować nawet z prawami administratora.

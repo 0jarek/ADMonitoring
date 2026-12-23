@@ -1,4 +1,4 @@
-<# Serwer ADMonitoring: trzy usługi z jednego programu, każda na własnym koncie gMSA.
+﻿<# Serwer ADMonitoring: trzy usługi z jednego programu, każda na własnym koncie gMSA.
      ADMonitoringMaintenance  schemat bazy, partycje, archiwum; niczego nie usuwa (do tego służy polecenie purge)
      ADMonitoringIngest       odbiór od agenta, port 8443 (tylko certyfikat agenta i tylko jego adres)
      ADMonitoringPanel        panel WWW, port 443

@@ -1,4 +1,4 @@
-<# Uruchomić na kontrolerze KAŻDEJ monitorowanej domeny jako Domain Admin.
+﻿<# Uruchomić na kontrolerze KAŻDEJ monitorowanej domeny jako Domain Admin.
    Zakłada zwykłe konto do odczytu katalogu. Konto:
    - nie należy do żadnej grupy poza Domain Users i nie ma żadnych uprawnień do zapisu,
    - nie ma hasła, które ktokolwiek zna (wymagana karta inteligentna = losowy skrót),
