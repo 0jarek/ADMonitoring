@@ -65,40 +65,39 @@ Anonimizacja rozpoznaje dane po polach eventu i po znanych domenach. Wolny tekst
 
 **Reguły wbudowane** działają od instalacji. Można je wyłączyć i zmienić im próg oraz okno. **Szczegóły** pokazują, z czego reguła się składa: jakie zdarzenia, jakie warunki i kiedy powstaje alert. Reguły wbudowanej nie zmienia się wprost, żeby zawsze było wiadomo, jak działa. Zamiast tego **Utwórz kopię** tworzy regułę własną z tymi samymi warunkami, a w kopii zmienisz już wszystko. Kopia działa obok oryginału, więc jeśli ma go zastąpić, wyłącz oryginał. Kilku reguł nie da się skopiować, bo nie są prostym filtrem eventów: porównują listy uprawnień (niebezpieczne uprawnienia), łączą dwa zdarzenia w kolejności (logowanie po serii błędów, konto utworzone i szybko usunięte), sprawdzają brak innych zdarzeń (odnowiony wiek hasła) albo patrzą na stan agenta i źródeł. Ich szczegóły opisują, jak działają.
 
-**Prosta reguła** to najszybsza droga do alertu „coś się zmieniło”. Wybierasz, co obserwować, wyszukujesz obiekt w katalogu i zapisujesz:
+**Reguły własne** tworzysz przyciskiem **Dodaj alert**. Panel najpierw pyta, o czym chcesz wiedzieć:
 
-| Co obserwować | Alert przy |
+| Wybór | Alert przy |
 |---|---|
-| Grupa | każdej zmianie wskazanej grupy: dodanie i usunięcie członka, zmiana atrybutów, nazwy, typu, przeniesienie, usunięcie. Opcja **także grupy, które do niej należą** obejmuje grupy zagnieżdżone |
-| Obiekty w OU | zmianie dowolnego obiektu w OU i jego pod-OU; do wyboru konta, grupy, komputery i inne obiekty AD |
-| Konto użytkownika | zmianie konta: hasło, włączenie, wyłączenie, blokada, atrybuty, przeniesienie, usunięcie |
-| Komputer | zmianie konta komputera |
+| Zmiana grupy, konta, komputera lub OU | każdej zmianie wskazanego obiektu albo wszystkiego, co leży w OU: atrybuty, członkowie, nazwa, przeniesienie, usunięcie |
+| Dodanie lub usunięcie członka grupy | zmianie składu wskazanej grupy; opcja **także grupy, które do niej należą** obejmuje grupy zagnieżdżone |
+| Działania wskazanej osoby lub konta | zmianach w AD zrobionych przez to konto |
+| Logowanie wskazanego konta | udanym logowaniu, np. konta awaryjnego |
+| Seria nieudanych logowań | wielu błędach w krótkim czasie, z własnym progiem albo tylko dla wskazanych kont |
+| Zmiana konkretnego atrybutu AD | zmianie np. `servicePrincipalName` |
+| Kopia reguły wbudowanej | tym samym co oryginał, z Twoimi zmianami |
+| Od zera | dowolnych zdarzeniach i warunkach |
 
-Domyślnie zmiany tego samego obiektu z 10 minut łączą się w jeden alert. Prosta reguła zapisuje się jako zwykła reguła własna, więc możesz ją potem edytować. **Otwórz w pełnym edytorze** pozwala od razu dodać warunki, np. pominąć zmiany robione przez konto usługi. Wyszukiwanie obiektów wymaga synchronizacji katalogu AD.
+Potem uzupełniasz tylko to, co potrzebne, zwykle wskazujesz obiekt. Wyszukiwarka podpowiada obiekty z katalogu AD z ich domeną; można też wpisać nazwę, `DOMENA\nazwa`, SID, DN albo wzorzec, w którym `*` zastępuje dowolny ciąg (`svc-*`).
 
-**Reguły własne** tworzy się też przyciskiem **Nowa reguła** albo jako kopię. Reguła to zestaw warunków; wszystkie muszą być spełnione:
+**Alarmuj o takich zdarzeniach** w szczegółach zdarzenia otwiera ten sam formularz już wypełniony na podstawie tego zdarzenia. Usuń warunki, które nie mają znaczenia, albo dodaj jednym kliknięciem proponowane, np. „tylko gdy robi to…”. Przycisk widzi administrator panelu.
 
-| Warunek | Przykład |
+**Dodaj warunek** zawęża regułę. Wszystkie warunki muszą być spełnione naraz, a kilka wartości w jednym warunku znaczy „lub”:
+
+| Warunek | Znaczenie |
 |---|---|
-| Kategoria, akcja, ID eventu, wynik | Grupy; Dodanie do grupy; 4728; tylko nieudane |
-| Komputer, tylko kontrolery domeny | `*-DC*` |
-| Atrybut AD (zmiany 5136) | `member`, `servicePrincipalName` |
-| **Cel**, **Członek**, **Wykonawca**: jest jednym z / nie jest żadnym z | `adm-*`, `CONTOSO\jan`, `*-512` (SID), DN obiektu; `*` zastępuje dowolny ciąg |
-| ...należy do grupy | także przez grupy zagnieżdżone; pasuje też sama grupa |
-| ...leży w OU | razem z pod-OU |
-| ...bez kont komputerów i systemowych | pomija SYSTEM i konta kończące się na `$` |
-| Pole eventu | `objectClass = group`, pole danych `TicketEncryptionType = 0x17`; operatory: =, ≠, wzorzec, zawiera, wyrażenie regularne |
-| Kiedy alert | przy każdym evencie albo próg: co najmniej N eventów (lub N różnych kont, źródeł...) w ciągu M minut dla jednego wykonawcy, celu, źródła, komputera, obiektu albo domeny |
+| Kto to zrobił, Czego dotyczy, Kogo dodano lub usunięto | **tylko wskazane**, **z wyjątkiem**, **należy do grupy** (także przez zagnieżdżone; pasuje też sama grupa), **leży w OU** (razem z OU w środku), **bez komputerów i SYSTEM-u** |
+| Gdzie | domena, tylko kontrolery domeny, komputer, na którym powstał event (`*-DC*`) |
+| Szczegóły zdarzenia | wynik, zmieniony atrybut AD, numer eventu Windows, dowolne pole eventu (np. pole danych `TicketEncryptionType = 0x17`) |
 
-Cel to obiekt, który się zmienił (konto, grupa, komputer, obiekt AD), członek to konto dodawane do grupy lub z niej usuwane, wykonawca to ten, kto zmianę zrobił.
+**Jak często** decyduje o liczbie alertów:
+- **za każdym razem**: jeden alert na zdarzenie,
+- **zbierz powtórzenia w jeden alert**: najwyżej jeden alert na podany czas, osobno np. dla każdego obiektu,
+- **dopiero gdy będzie ich dużo**: alert po przekroczeniu progu, np. 10 zdarzeń w 10 minut. Dopóki seria trwa, to jeden alert.
 
-Przykłady:
-- **Zmiana dowolnej grupy z OU**: kategoria Grupy, Cel leży w OU `OU=Grupy,DC=firma,DC=pl`.
-- **Zmiana grup należących do grupy X**: kategoria Grupy, Cel należy do grupy X. Alert dotyczy też samej grupy X.
-- **Zmiany robione przez helpdesk w grupach administracyjnych**: kategoria Grupy, Wykonawca należy do grupy Helpdesk, Cel leży w OU z grupami administracyjnymi.
-- **Jeden alert na edycję GPO zamiast dziesięciu**: kategoria GPO, próg 1 w ciągu 60 minut dla jednego obiektu.
+**Gdyby alert działał od 7 dni** sam liczy, ile alertów dałaby reguła, i pokazuje przykłady. Ostrzega, gdy byłoby ich za dużo. Przy bardzo częstych zdarzeniach sprawdza tylko 5000 najnowszych (500, gdy warunek dotyczy danych eventu) i podaje, od kiedy.
 
-**Sprawdź na ostatnich 7 dniach** pokazuje przed zapisaniem, ile eventów pasuje i ile alertów by powstało, z przykładami. Tak sprawdzisz, czy reguła nie zaleje Cię alertami. Reguła nie może obejmować wszystkich eventów: trzeba wskazać kategorię, akcję, ID eventu albo atrybut.
+Nazwa podpowiada się sama; możesz wpisać własną. Reguła nie może obejmować wszystkich eventów: trzeba wskazać zdarzenia, atrybut albo numer eventu.
 
 Warto wiedzieć:
 - Warunki „należy do grupy” i położenie w OU kont i grup z eventów 47xx biorą dane z katalogu AD, więc potrzebna jest synchronizacja katalogu. Bez niej OU działa tylko dla zmian w AD (5136-5141), bo te eventy podają DN obiektu. Grupa podstawowa (np. Domain Users) nie jest liczona jako członkostwo.

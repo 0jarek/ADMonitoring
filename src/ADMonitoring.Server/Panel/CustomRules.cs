@@ -99,6 +99,11 @@ public static class CustomRules
 
     /// <summary>Czy reguła potrzebuje danych z katalogu AD (grupy, OU obiektów spoza eventu).</summary>
     public static bool NeedsDirectory(CustomRule r) => new[] { r.Match.Actor, r.Match.Target, r.Match.Member }.Any(s => s is not null && (s.InGroups.Length > 0 || s.InOus.Length > 0 || s.Is.Concat(s.IsNot).Any(x => x.Contains('='))));
+    /// <summary>Pełne SID-y wpisane w warunkach; panel pokazuje zamiast nich nazwy.</summary>
+    public static IEnumerable<string> Sids(CustomRule r) => new[] { r.Match.Actor, r.Match.Target, r.Match.Member }.OfType<SubjectFilter>().SelectMany(s => s.Is.Concat(s.IsNot).Concat(s.InGroups.Select(g => g.Sid))).Where(IsSid);
+    /// <summary>Jedyny dozwolony wykonawca, gdy podano go pełnym SID: podgląd może wtedy zawęzić zapytanie do bazy.</summary>
+    public static string? OnlyActorSid(CustomRule r) => r.Match.Actor is { Is: [var one] } && IsSid(one) ? one : null;
+    private static bool IsSid(string v) => v.StartsWith("S-1-", StringComparison.Ordinal) && !v.Contains('*');
     public static bool UsesData(CustomRule r) => r.Match.Fields.Any(f => f.Field.StartsWith("data"));
 }
 

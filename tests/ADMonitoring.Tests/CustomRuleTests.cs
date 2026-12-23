@@ -62,4 +62,13 @@ public class CustomRuleTests
             if (m is not null) Assert.Null(CustomRules.Validate(new() { Name = r.Title.Pl, Severity = r.Severity, Match = m, Threshold = t }));
         }
     }
+
+    [Fact]
+    public void Preview_narrows_to_actor_only_for_one_exact_sid()
+    {
+        static CustomRule R(params string[] actors) => new() { Name = "x", Match = new() { Actions = ["logon"], Actor = new() { Is = actors }, Target = new() { IsNot = ["S-1-5-21-1-2-3-5"] } } };
+        Assert.Equal("S-1-5-21-1-2-3-4", CustomRules.OnlyActorSid(R("S-1-5-21-1-2-3-4")));
+        Assert.Null(CustomRules.OnlyActorSid(R("S-1-5-21-*"))); Assert.Null(CustomRules.OnlyActorSid(R("jan"))); Assert.Null(CustomRules.OnlyActorSid(R("S-1-5-21-1-2-3-4", "jan"))); Assert.Null(CustomRules.OnlyActorSid(R()));
+        Assert.Equal(["S-1-5-21-1-2-3-4", "S-1-5-21-1-2-3-5"], CustomRules.Sids(R("S-1-5-21-1-2-3-4", "adm-*", "*-512")));
+    }
 }

@@ -41,14 +41,16 @@ export function State({ loading, error, empty, children, none = tr('Brak danych 
 }
 export const Err = ({ e }: { e?: string }) => (e ? <div className="err" role="alert">{e}</div> : null);
 
-export function Drawer({ title, onClose, children }: { title: ReactNode; onClose: () => void; children: ReactNode }) {
-  const ref = useRef<HTMLElement>(null);
+/** Otwarte panele od spodu do wierzchu: Esc zamyka tylko wierzchni. */
+const drawers: symbol[] = [];
+export function Drawer({ title, onClose, children, footer }: { title: ReactNode; onClose: () => void; children: ReactNode; footer?: ReactNode }) {
+  const ref = useRef<HTMLElement>(null); const close = useRef(onClose); close.current = onClose;
   useEffect(() => {
-    const prev = document.activeElement as HTMLElement | null; ref.current?.focus();
-    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); }; addEventListener('keydown', k);
-    return () => { removeEventListener('keydown', k); prev?.focus?.(); };
+    const prev = document.activeElement as HTMLElement | null; ref.current?.focus(); const me = Symbol(); drawers.push(me);
+    const k = (e: KeyboardEvent) => { if (e.key === 'Escape' && drawers.at(-1) === me) close.current(); }; addEventListener('keydown', k);
+    return () => { drawers.splice(drawers.indexOf(me), 1); removeEventListener('keydown', k); prev?.focus?.(); };
   }, []);
-  return <aside className="drawer" role="dialog" aria-modal="false" tabIndex={-1} ref={ref}><header><div>{title}</div><button className="btn ghost" onClick={onClose} aria-label={tr('Zamknij panel', 'Close panel')} title={tr('Zamknij panel (Esc)', 'Close panel (Esc)')}>✕</button></header><div>{children}</div></aside>;
+  return <aside className="drawer" role="dialog" aria-modal="false" tabIndex={-1} ref={ref}><header><div>{title}</div><button className="btn ghost" onClick={onClose} aria-label={tr('Zamknij panel', 'Close panel')} title={tr('Zamknij panel (Esc)', 'Close panel (Esc)')}>✕</button></header><div>{children}</div>{footer && <footer>{footer}</footer>}</aside>;
 }
 
 export function Popover({ label, children, right }: { label: ReactNode; children: (close: () => void) => ReactNode; right?: boolean }) {

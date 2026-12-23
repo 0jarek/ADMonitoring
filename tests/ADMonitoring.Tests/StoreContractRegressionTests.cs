@@ -251,4 +251,19 @@ public abstract partial class StoreContract
         var r = (await s.Panel.RequestsAsync(default))[0]; Assert.Equal("failed", r.Status); Assert.Contains("usunięto 1 ", r.Result); Assert.Contains("dysk", r.Result);
         Assert.DoesNotContain(await s.Panel.MaintenanceLogAsync(default), l => l.Details.StartsWith("NIE wykonano"));
     }
+
+    [SkippableFact]
+    public async Task Steady_stream_does_not_raise_an_alert_on_every_pass()
+    {
+        var s = await Create(); var t = Now().AddHours(-5); var engine = Engine(s.Panel);
+        await Save(s, new() { Id = "c-merge", Name = "Łączone", Severity = "low", Match = new() { Actions = ["user_changed"] }, Threshold = new(1, 60, "target", null), UpdatedAt = t });
+        await Save(s, new() { Id = "c-burst", Name = "Seria", Severity = "low", Match = new() { Actions = ["user_changed"] }, Threshold = new(3, 10, "target", null), UpdatedAt = t });
+        for (var i = 0; i < 100; i++) { await s.Ingest.InsertAsync([E(1000 + i, t.AddMinutes(3 * i), 4738)], default); await Drain(engine, Now()); }
+        var merged = (await Alerts(s, "c-merge")).OrderBy(a => a.FirstEvent).ToList();
+        Assert.Equal(5, merged.Count);                                   // 297 minut, jeden alert na 60 minut
+        Assert.Equal(100, merged.Sum(a => a.EventCount));                // każdy event w dokładnie jednym alercie
+        Assert.All(merged, a => Assert.True(a.LastEvent - a.FirstEvent <= TimeSpan.FromMinutes(60)));
+        var burst = Assert.Single(await Alerts(s, "c-burst"));           // seria trwa bez przerwy, więc to jeden alert
+        Assert.Equal(t, burst.FirstEvent); Assert.Equal(t.AddMinutes(297), burst.LastEvent);
+    }
 }

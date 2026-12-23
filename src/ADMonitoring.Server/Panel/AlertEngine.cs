@@ -220,7 +220,9 @@ public sealed class AlertEngine(IPanelStore store, NameResolver names, ILogger<A
     }
 
     // eventy pasujące do reguł progowych z ostatnich okien; po restarcie usługi i po zmianie reguły okna liczą się od nowa
-    private readonly Dictionary<string, (DateTime? Version, List<EventFull> Hits)> _buffer = [];
+    private readonly Dictionary<string, (DateTime? Version, List<EventFull> Hits, Dictionary<string, List<Series>> Series)> _buffer = [];
+    /// <summary>Alert z progiem, który już powstał. Bufor gubi najstarsze eventy, a początek serii musi zostać ten sam, bo jest w kluczu alertu.</summary>
+    private sealed class Series(DateTime start) { public DateTime Start { get; } = start; public DateTime Last { get; set; } = start; public int Count { get; set; } }
     private const int MaxBuffer = 200_000;
 
     private async Task Custom(List<CustomRule> rules, List<EventFull> fresh, HashSet<string> dcs, Func<string, Func<Task>, Task> unit, DateTime now, CancellationToken ct)
@@ -240,10 +242,10 @@ public sealed class AlertEngine(IPanelStore store, NameResolver names, ILogger<A
                         e.CorrelationId is not null ? new() { ["correlationId"] = e.CorrelationId } : new() { ["computer"] = e.Computer, ["eventId"] = e.EventId.ToString(), ["from"] = e.Time.AddSeconds(-1).ToString("O"), ["to"] = e.Time.AddSeconds(1).ToString("O") }, now, ct, r.Severity);
                 return;
             }
-            if (!_buffer.TryGetValue(r.Id, out var kept) || kept.Version != r.UpdatedAt) _buffer[r.Id] = kept = (r.UpdatedAt, []);
+            if (!_buffer.TryGetValue(r.Id, out var kept) || kept.Version != r.UpdatedAt) _buffer[r.Id] = kept = (r.UpdatedAt, [], []);
             if (hits.Count == 0) return;
             // po błędzie ten sam zakres przychodzi drugi raz, więc event dopisujemy tylko raz
-            var buf = kept.Hits; var known = buf.Select(e => e.Id).ToHashSet(); buf.AddRange(hits.Where(e => !known.Contains(e.Id)).Select(e => e with { Data = "{}" }));
+            var buf = kept.Hits; var known = buf.Select(e => e.Id).ToHashSet(); var first = hits.Where(e => !known.Contains(e.Id)).Select(e => e.Id).ToHashSet(); buf.AddRange(hits.Where(e => first.Contains(e.Id)).Select(e => e with { Data = "{}" }));
             var newest = buf.Max(e => e.Time); buf.RemoveAll(e => e.Time < newest.AddMinutes(-2 * t.Minutes));
             // limit na grupę: głośne konto nie wypiera eventów cichego
             foreach (var g in buf.GroupBy(e => RuleMatcher.Key(e, t.GroupBy, ctx)).Where(g => g.Count() > CustomRules.MaxThreshold).ToList()) { var drop = g.OrderByDescending(e => e.Time).Skip(CustomRules.MaxThreshold).Select(e => e.Id).ToHashSet(); buf.RemoveAll(e => drop.Contains(e.Id)); }
@@ -251,8 +253,14 @@ public sealed class AlertEngine(IPanelStore store, NameResolver names, ILogger<A
             var added = hits.Select(e => e.Id).ToHashSet();
             int Size(List<EventFull> x) => t.Distinct is null ? x.Count : x.Select(e => RuleMatcher.Key(e, t.Distinct, ctx)).Distinct().Count();
             foreach (var g in buf.GroupBy(e => RuleMatcher.Key(e, t.GroupBy, ctx)).Where(g => g.Any(e => added.Contains(e.Id))))
-                foreach (var win in Windows([.. g.OrderBy(e => e.Time)], t.Minutes, x => Size(x) >= t.Count).Where(w => w.Any(e => added.Contains(e.Id))))
+            {
+                if (!kept.Series.TryGetValue(g.Key, out var series)) kept.Series[g.Key] = series = [];
+                series.RemoveAll(x => x.Last < newest.AddMinutes(-3 * t.Minutes));
+                foreach (var win in Split([.. g.OrderBy(e => e.Time)], t, Size, series.Select(x => x.Start)).Where(w => w.Any(e => added.Contains(e.Id))))
                 {
+                    var one = series.FirstOrDefault(x => t.Count == 1 ? x.Start <= win[0].Time && win[0].Time <= x.Start.AddMinutes(t.Minutes) : win[0].Time <= x.Last && win[^1].Time >= x.Start);
+                    if (one is null) series.Add(one = new(win[0].Time) { Count = win.Count }); else one.Count += win.Count(e => first.Contains(e.Id));
+                    if (win[^1].Time > one.Last) one.Last = win[^1].Time;
                     var label = RuleMatcher.Label(win[0], t.GroupBy); var n = Size(win);
                     var values = t.Distinct is null ? null : string.Join(", ", win.Select(e => RuleMatcher.Label(e, t.Distinct)).Distinct(StringComparer.OrdinalIgnoreCase).Take(15));
                     var q = new Dictionary<string, string> { ["domain"] = win[0].Domain };
@@ -262,17 +270,18 @@ public sealed class AlertEngine(IPanelStore store, NameResolver names, ILogger<A
                     // prosta reguła ma obiekt w nazwie, więc nie powtarzamy go w tytule
                     var title = t.Count == 1 && r.Name.Contains(label, StringComparison.OrdinalIgnoreCase) ? r.Name : $"{r.Name}: {(t.Count > 1 ? $"{n} × " : "")}{label}";
                     var ids = string.Join(", ", win.Select(e => e.EventId).Distinct()); var who = string.Join(", ", win.Select(e => RuleMatcher.Label(e, "actor")).Distinct(StringComparer.OrdinalIgnoreCase).Take(5));
-                    await Raise(r.Id, $"{g.Key}|{win[0].Time:yyyyMMddHHmmss}", win[0].Domain, Txt.Same(title),
-                        values is null ? new($"Eventów: {win.Count} ({ids}). Wykonał: {who}.", $"Events: {win.Count} ({ids}). By: {who}.") : new($"Wartości: {values}{(n > 15 ? "…" : "")}", $"Values: {values}{(n > 15 ? "…" : "")}"),
-                        t.GroupBy == "actor" ? win[0].ActorSid : t.GroupBy == "target" ? win[0].TargetSid : null, label, win[0].Time, win[^1].Time, win.Count, Range(win, q), now, ct, r.Severity);
+                    await Raise(r.Id, $"{g.Key}|{one.Start:yyyyMMddHHmmss}", win[0].Domain, Txt.Same(title),
+                        values is null ? new($"Eventów: {one.Count} ({ids}). Wykonał: {who}.", $"Events: {one.Count} ({ids}). By: {who}.") : new($"Wartości: {values}{(n > 15 ? "…" : "")}", $"Values: {values}{(n > 15 ? "…" : "")}"),
+                        t.GroupBy == "actor" ? win[0].ActorSid : t.GroupBy == "target" ? win[0].TargetSid : null, label, one.Start, one.Last, one.Count, new(Range(win, q)) { ["from"] = one.Start.AddSeconds(-1).ToString("O") }, now, ct, r.Severity);
                 }
+            }
         }
     }
 
     private static Txt CustomTitle(CustomRule r, EventRow e)
     {
         var target = e.TargetName ?? RuleMatcher.Rdn(e.ObjectDn) ?? e.ActorName ?? "?";
-        return Txt.Same(e.MemberName is not null || e.MemberSid is not null ? $"{r.Name}: {RuleMatcher.Rdn(e.MemberName) ?? e.MemberSid} → {target}" : $"{r.Name}: {target}");
+        return Txt.Same(e.MemberName is not null || e.MemberSid is not null ? $"{r.Name}: {RuleMatcher.Rdn(e.MemberName) ?? e.MemberSid} {(e.Action == "member_removed" ? "←" : "→")} {target}" : $"{r.Name}: {target}");
     }
 
     private static Txt CustomDetails(EventRow e)
@@ -310,6 +319,21 @@ public sealed class AlertEngine(IPanelStore store, NameResolver names, ILogger<A
     private static string Source(EventRow e) => e.SourceIp is { } ip and not "::1" and not "127.0.0.1" ? ip : e.SourceHost ?? e.Computer;
     private static Dictionary<string, string> Range(List<EventRow> w, Dictionary<string, string> q) { q["from"] = w[0].Time.AddSeconds(-1).ToString("O"); q["to"] = w[^1].Time.AddSeconds(1).ToString("O"); return q; }
     private static Dictionary<string, string> Range(List<EventFull> w, Dictionary<string, string> q) => Range([.. w.Cast<EventRow>()], q);
+
+    /// <summary>Eventy jednej grupy podzielone na alerty. Próg 1: stałe odcinki, najwyżej jeden alert na Minutes. Wyższy próg: jedna seria, dopóki trwa.</summary>
+    internal static IEnumerable<List<T>> Split<T>(List<T> sorted, ThresholdSpec t, Func<List<T>, int> size, IEnumerable<DateTime>? starts = null) where T : EventRow
+    {
+        if (t.Count > 1) return Windows(sorted, t.Minutes, x => size(x) >= t.Count);
+        var known = starts?.Order().ToList() ?? []; var parts = new SortedDictionary<DateTime, List<T>>();
+        foreach (var e in sorted)
+        {
+            var i = known.FindIndex(s => s <= e.Time && e.Time <= s.AddMinutes(t.Minutes));
+            if (i < 0) { known.Add(e.Time); i = known.Count - 1; }
+            if (!parts.TryGetValue(known[i], out var l)) parts[known[i]] = l = [];
+            l.Add(e);
+        }
+        return parts.Values;
+    }
 
     /// <summary>Rozłączne okna o zadanej długości, które spełniają próg; okno rośnie, dopóki kolejne eventy są blisko.</summary>
     internal static IEnumerable<List<T>> Windows<T>(List<T> sorted, int minutes, Func<List<T>, bool> hit) where T : EventRow

@@ -22,7 +22,7 @@ W skrócie: dwa serwery (WEC z agentem i serwer aplikacji z bazą), jedno Enterp
 | | |
 |---|---|
 | [Jak to działa](docs/architektura.md) | diagramy: przepływ eventów, połączenia i konta, prawa w bazie, logowanie, dwóch administratorów |
-| [Instrukcja panelu](docs/instrukcja.md) | co gdzie jest, ustawienia języka i daty, obsługa alertów, reguły własne i proste (zmiana grupy, obiektów w OU), kopiowanie eventów z anonimizacją, śledztwo, role, retencja |
+| [Instrukcja panelu](docs/instrukcja.md) | co gdzie jest, ustawienia języka i daty, obsługa alertów, własne alerty (zmiana grupy, konta, OU, logowanie, z wybranego zdarzenia), kopiowanie eventów z anonimizacją, śledztwo, role, retencja |
 | [Wdrożenie](docs/instalacja.md) | wymagania, ruch sieciowy, konta i uprawnienia, instalacja krok po kroku, diagnostyka |
 | [Bezpieczeństwo](docs/bezpieczenstwo.md) | zasady kont, łącza, niezmienność, dwóch administratorów, przed czym to **nie** chroni |
 | [Projekt](docs/projekt.md) | budowa, decyzje, ograniczenia, dalsze kroki |

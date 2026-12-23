@@ -2,6 +2,9 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { api, qs, useApi, type EventDetail, type EventPage, type EventRow, type Names, type Origin, type Params } from './api';
 import { tr } from './i18n';
 import { actionName, attr, attributes, categories, detail, empty, logonTypes, rdn, statusText, subject, uacText, value } from './labels';
+import { useMe } from './me';
+import { AlertFromEvent } from './RuleEditor';
+import { fromEvent } from './rules';
 import { L, useScope } from './scope';
 import { Cat, Copy, Drawer, Ident, State, Time } from './ui';
 
@@ -49,11 +52,12 @@ const Section = ({ t, children }: { t: string; children: ReactNode }) => <sectio
 const anonHelp = tr('Bez danych organizacji: SID-y domen, konta, domeny, komputery, adresy IP i dane osobowe zastąpione stałymi zamiennikami. To samo konto ma ten sam zamiennik we wszystkich eventach.', 'Without organization data: domain SIDs, accounts, domains, computers, IP addresses and personal data replaced with stable substitutes. The same account gets the same substitute in every event.');
 
 export function EventDrawer({ id, time, onClose, onOpen }: { id: number; time: string; onClose: () => void; onOpen: (e: { id: number; time: string }) => void }) {
-  const { data: d, loading, error } = useApi<EventDetail>(`/events/${id}${qs({ time })}`); const [raw, setRaw] = useState(false); const e = d?.event;
+  const { data: d, loading, error } = useApi<EventDetail>(`/events/${id}${qs({ time })}`); const [raw, setRaw] = useState(false); const [alarm, setAlarm] = useState(false); const [saved, setSaved] = useState(false); const me = useMe(); const e = d?.event;
   const anon = () => api<{ xml: string | null; message: string | null }>(`/events/${id}/anonymized${qs({ time })}`);
   const fields = useMemo(() => { try { return Object.entries(JSON.parse(e?.data ?? '{}') as Record<string, string>); } catch { return []; } }, [e]);
-  return <Drawer onClose={onClose} title={e ? <><h2>{actionName(e)}</h2><div className="chips small muted" style={{ marginTop: 4 }}><Cat c={e.category} /><Time t={e.time} /><span>{e.domain}</span><Result e={e} /></div></> : <h2>{tr('Zdarzenie', 'Event')}</h2>}>
+  return <><Drawer onClose={onClose} title={e ? <><h2>{actionName(e)}</h2><div className="chips small muted" style={{ marginTop: 4 }}><Cat c={e.category} /><Time t={e.time} /><span>{e.domain}</span><Result e={e} /></div></> : <h2>{tr('Zdarzenie', 'Event')}</h2>}>
     <State loading={loading} error={error} empty={d ? false : undefined}>{d && e && <div style={{ display: 'grid', gap: 20 }}>
+      {me.isAdmin && (saved ? <p className="note" role="status">{tr('Alert zapisany. Działa od teraz, dla nowych zdarzeń. Zmienisz go w Administracja > Reguły alertów.', 'Alert saved. It works from now on, for new events. Change it in Administration > Alert rules.')}</p> : <div><button className="btn" onClick={() => setAlarm(true)}>{tr('Alarmuj o takich zdarzeniach', 'Alert me about events like this')}</button></div>)}
       <Section t={tr('Kto, co i skąd', 'Who, what and from where')}><dl className="facts">
         <dt>{tr('Wykonawca', 'Actor')}</dt><dd><Ident sid={e.actorSid} name={e.actorName} domain={e.actorDomain} names={d.names} />{e.actorDomain && <span className="muted"> {e.actorDomain}</span>}{e.actorSid && <div className="mono small muted">{e.actorSid}{e.actorSidSource === 'directory' && tr(' (SID dopasowany po nazwie, nie było go w evencie)', ' (SID matched by name, it was not in the event)')}</div>}</dd>
         {(e.targetName || e.targetSid) && <><dt>{e.category === 'group' ? tr('Grupa', 'Group') : tr('Cel', 'Target')}</dt><dd><Ident sid={e.targetSid} name={e.targetName} domain={e.targetDomain} names={d.names} />{e.targetSid && <div className="mono small muted">{e.targetSid}</div>}</dd></>}
@@ -85,7 +89,7 @@ export function EventDrawer({ id, time, onClose, onOpen }: { id: number; time: s
       {d.message && <Section t={tr('Opis z Windows', 'Windows message')}><div className="chips"><Copy text={d.message} /><Copy get={() => anon().then(x => x.message ?? '')} label={tr('kopiuj zanonimizowane', 'copy anonymized')} title={anonHelp} /></div><pre>{d.message}</pre></Section>}
       <Section t={tr('Oryginalny event', 'Original event')}>{d.canSeeRaw ? <><div className="chips"><button className="btn" onClick={() => setRaw(!raw)}>{raw ? tr('Ukryj XML', 'Hide XML') : tr('Pokaż XML', 'Show XML')}</button><Copy text={e.xml} /><Copy get={() => anon().then(x => x.xml ?? '')} label={tr('kopiuj zanonimizowane', 'copy anonymized')} title={anonHelp} /></div>{raw && <pre>{e.xml}</pre>}</> : <p className="muted">{tr('Surowy XML widzi rola Audytor i wyższe.', 'Raw XML is visible to the Auditor role and above.')}</p>}</Section>
     </div>}</State>
-  </Drawer>;
+  </Drawer>{alarm && d && e && <AlertFromEvent prefill={fromEvent(e, d)} onClose={() => setAlarm(false)} onSaved={() => { setAlarm(false); setSaved(true); }} />}</>;
 }
 
 function Acl({ d }: { d: EventDetail }) {

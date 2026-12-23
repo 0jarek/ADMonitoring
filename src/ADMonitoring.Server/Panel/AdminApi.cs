@@ -87,10 +87,13 @@ public static class AdminApi
         g.MapGet("/rules", async (HttpContext http, IPanelStore store, CancellationToken ct) =>
         {
             var all = await store.SettingsAsync(ct); var s = all.ToDictionary(x => x.Key, x => x.Value); var en = http.En();
+            var custom = CustomRules.Parse(all); var names = new Dictionary<string, object>();
+            foreach (var chunk in custom.SelectMany(CustomRules.Sids).Distinct().Chunk(500))
+                foreach (var o in await store.DirectoryBySidAsync(chunk, ct)) if (o.Sid is not null && (o.DeletedAt is null || !names.ContainsKey(o.Sid))) names[o.Sid] = new { Name = o.SamName ?? o.Name, o.Dn, o.Domain, o.Type };
             return new
             {
                 Builtin = AlertRules.All.Select(r => { var c = AlertEngine.Config(r, s); var (m, t, notes) = BuiltinRules.Describe(r.Id, c); return new { Rule = r.View(en), Config = c, Match = m, Threshold = t, Notes = notes.Select(x => x.For(en)) }; }),
-                Custom = CustomRules.Parse(all), Directory = (await store.DomainsAsync(ct)).Count > 0,
+                Custom = custom, Directory = (await store.DomainsAsync(ct)).Count > 0, Names = names,
             };
         });
         g.MapPost("/rules/custom", async (CustomRule r, HttpContext http, IPanelStore store, CancellationToken ct) =>
@@ -115,7 +118,7 @@ public static class AdminApi
         {
             if (CustomRules.Validate(r) is { } err) return http.Error(400, err);
             var now = DateTime.UtcNow; var m = r.Match; var doms = http.Access().Domains(1);
-            var q = new EventQuery { Domains = r.Domains.Length > 0 ? [.. doms.Intersect(r.Domains, StringComparer.OrdinalIgnoreCase)] : doms, EventIds = m.EventIds, Actions = m.Actions, Categories = m.Categories, Success = m.Success, From = now.AddDays(-7), To = now };
+            var q = new EventQuery { Domains = r.Domains.Length > 0 ? [.. doms.Intersect(r.Domains, StringComparer.OrdinalIgnoreCase)] : doms, EventIds = m.EventIds, Actions = m.Actions, Categories = m.Categories, Success = m.Success, From = now.AddDays(-7), To = now, ActorSid = CustomRules.OnlyActorSid(r) };
             var rows = await store.EventsAsync(q, null, 5000, false, ct);
             var domains = await store.DomainsAsync(ct);
             var dcs = m.OnDomainControllers ? await DomainControllers.NamesAsync(store, domains, ct) : [];
@@ -124,10 +127,12 @@ public static class AdminApi
             var data = new Dictionary<long, string>();
             if (CustomRules.UsesData(r)) foreach (var e in rows.Take(500)) if (await store.EventAsync(e.Id, e.Time, doms, ct) is { } f) data[e.Id] = f.Data;
             var hits = rows.Where(e => (!CustomRules.UsesData(r) || data.ContainsKey(e.Id)) && RuleMatcher.Matches(r, e, data.GetValueOrDefault(e.Id, "{}"), ctx)).OrderBy(e => e.Time).ToList();
-            var alerts = r.Threshold is not { } t ? hits.Count : hits.GroupBy(e => RuleMatcher.Key(e, t.GroupBy, ctx)).Sum(g => AlertEngine.Windows([.. g], t.Minutes, x => (t.Distinct is null ? x.Count : x.Select(e => RuleMatcher.Key(e, t.Distinct, ctx)).Distinct().Count()) >= t.Count).Count());
+            var alerts = r.Threshold is not { } t ? hits.Count : hits.GroupBy(e => RuleMatcher.Key(e, t.GroupBy, ctx)).Sum(g => AlertEngine.Split([.. g], t, x => t.Distinct is null ? x.Count : x.Select(e => RuleMatcher.Key(e, t.Distinct, ctx)).Distinct().Count()).Count());
+            // eventy są od najnowszych; przy niepełnym podglądzie Since mówi, jak daleko wstecz sięgnął
+            var used = CustomRules.UsesData(r) ? Math.Min(rows.Count, 500) : rows.Count; var truncated = rows.Count == 5000 || used < rows.Count;
             return Results.Ok(new
             {
-                Scanned = rows.Count, Truncated = rows.Count == 5000 || CustomRules.UsesData(r) && rows.Count > 500, Matched = hits.Count, Alerts = alerts,
+                Scanned = used, Truncated = truncated, Since = truncated ? rows[used - 1].Time : now.AddDays(-7), Matched = hits.Count, Alerts = alerts,
                 NeedsDirectory = CustomRules.NeedsDirectory(r) && domains.Count == 0,
                 Sample = hits.TakeLast(8).Reverse().Select(e => new { e.Id, e.Time, e.EventId, e.Action, e.Computer, Actor = RuleMatcher.Label(e, "actor"), Target = RuleMatcher.Label(e, "target"), Member = e.MemberName is null ? null : RuleMatcher.Label(e, "member") }),
             });
@@ -135,9 +140,10 @@ public static class AdminApi
         // grupy i OU ze wszystkich domen, do warunków reguł
         g.MapGet("/rules/objects", async (string type, string q, IPanelStore store, CancellationToken ct) =>
         {
-            if (type is not (DirectoryTypes.Group or DirectoryTypes.Ou or DirectoryTypes.User or DirectoryTypes.Computer) || q.Trim().Length < 2) return Results.BadRequest();
+            var types = type.Split(',');
+            if (types.Any(t => t is not (DirectoryTypes.Group or DirectoryTypes.Ou or DirectoryTypes.User or DirectoryTypes.Computer or DirectoryTypes.ServiceAccount)) || q.Trim().Length < 2) return Results.BadRequest();
             var domains = (await store.DomainsAsync(ct)).Select(d => d.Domain).ToList();
-            return Results.Ok((await store.DirectoryAsync(new() { Domains = domains, Types = [type], Text = q.Trim(), Limit = 30 }, ct)).Select(x => new { x.Sid, Name = x.SamName ?? x.Name, x.Dn, x.Domain }));
+            return Results.Ok((await store.DirectoryAsync(new() { Domains = domains, Types = types, Text = q.Trim(), Limit = 30 }, ct)).Select(x => new { x.Sid, Name = x.SamName ?? x.Name, x.Dn, x.Domain, x.Type }));
         });
         g.MapPut("/rules/{id}", async (string id, RuleConfig c, HttpContext http, IPanelStore store, CancellationToken ct) =>
         {
