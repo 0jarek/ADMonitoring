@@ -35,7 +35,7 @@ public sealed partial class SqlServerMaintenanceStore(string main, string archiv
             var v = int.Parse(Path.GetFileNameWithoutExtension(n).Split('-')[^1]);
             if (v <= current || v > target) continue;
             using var r = new StreamReader(asm.GetManifestResourceStream(n)!);
-            foreach (var batch in Go().Split(await r.ReadToEndAsync(ct)).Where(b => !string.IsNullOrWhiteSpace(b))) await c.ExecuteAsync(batch, transaction: tx, commandTimeout: 300);
+            foreach (var batch in Go().Split(await r.ReadToEndAsync(ct)).Where(b => !string.IsNullOrWhiteSpace(b))) await c.ExecuteAsync(batch, transaction: tx, commandTimeout: 0);
             await c.ExecuteAsync("INSERT INTO schema_version (version) VALUES (@v)", new { v }, tx);
         }
         await tx.CommitAsync(ct);
@@ -83,7 +83,7 @@ public sealed partial class SqlServerMaintenanceStore(string main, string archiv
         var ok = await dst.ExecuteScalarAsync<long>("SELECT count_big(*) FROM #incoming i JOIN events e ON e.time = i.time AND e.computer = i.computer AND e.channel = i.channel AND e.record_id = i.record_id WHERE e.xml COLLATE Latin1_General_BIN2 = i.xml COLLATE Latin1_General_BIN2 AND e.data COLLATE Latin1_General_BIN2 = i.data COLLATE Latin1_General_BIN2", transaction: dtx, commandTimeout: 0);
         if (ok != count) throw new InvalidOperationException($"Archiwizacja {month:yyyy-MM}: w archiwum {ok} z {count} eventów. Nic nie zostało usunięte.");
         await dtx.CommitAsync(ct);          // najpierw trwałe archiwum, potem usunięcie z głównej bazy
-        await Truncate(src, stx, month);
+        await Truncate(src, stx, month); await src.ExecuteAsync("DELETE FROM event_hourly WHERE hour >= @from AND hour < @to", Range(month), stx, 0);
         await stx.CommitAsync(ct);
         return count;
     }

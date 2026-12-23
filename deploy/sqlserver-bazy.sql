@@ -1,5 +1,6 @@
 /* SQL Server 2019 lub nowszy: bazy i konta dla ADMonitoring. Uruchamia administrator SQL w trybie SQLCMD (SSMS: Query > SQLCMD Mode):
      sqlcmd -S SERWER -E -i sqlserver-bazy.sql -v Ingest="FIRMA\gmsa-admoning$" Panel="FIRMA\gmsa-admon$" Owner="FIRMA\gmsa-admonmnt$"
+   Encrypt=true wymaga certyfikatu z zaufanego CA na serwerze SQL: sqlserver-certyfikat.ps1.
    Tabele zakłada potem usługa ADMonitoringMaintenance. W appsettings.json:
      "Storage": { "Provider": "sqlserver",
                   "ConnectionString": "Server=SERWER;Database=admonitoring;Integrated Security=true;Encrypt=true",

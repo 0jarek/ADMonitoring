@@ -16,6 +16,7 @@ public interface ISqlDialect
     /// <summary>Lista jako jeden parametr.</summary>
     object List<T>(IReadOnlyCollection<T> values);
     string Bucket(string column, bool daily);
+    string Bool(bool value);
 }
 
 /// <summary>Zapytania panelu, wspólne dla wszystkich silników. Wartości idą zawsze jako parametry, nazwy kolumn z zamkniętych list.</summary>
@@ -62,7 +63,7 @@ public sealed class SqlPanelStore(DbDataSource main, DbDataSource? archive, ISql
         if (q.Categories.Length > 0) And(d.In("category", "@categories"), "categories", d.List(q.Categories));
         if (q.Actions.Length > 0) And(d.In("action", "@actions"), "actions", d.List(q.Actions));
         if (q.EventIds.Length > 0) And(d.In("event_id", "@eventIds"), "eventIds", d.List(q.EventIds));
-        if (q.Success is { } s) And("success = @success", "success", s);
+        if (q.Success is { } s) w.Append($" AND success = {d.Bool(s)}");      // stała, a nie parametr: tylko wtedy baza użyje indeksu nieudanych zdarzeń
         if (!string.IsNullOrWhiteSpace(q.Sid)) And("(actor_sid = @sid OR target_sid = @sid OR member_sid = @sid)", "sid", q.Sid.Trim());
         Eq("actor_sid", "actorSid", q.ActorSid);
         Name("actor_name", "actor", q.Actor);
@@ -137,11 +138,39 @@ public sealed class SqlPanelStore(DbDataSource main, DbDataSource? archive, ISql
         return await Q<SessionOrigin>($"SELECT computer, actor_logon_id AS logon_id, time, source_ip AS ip, source_host AS host, logon_type, id FROM events WHERE event_id = 4624 AND ({string.Join(" OR ", parts)}) ORDER BY time", p, ct);
     }
 
+    /// <summary>Pełne godziny zakresu, gdy pytanie da się policzyć z event_hourly; null = trzeba czytać eventy.</summary>
+    private static (DateTime? From, DateTime? To)? Hours(EventQuery q)
+    {
+        static DateTime Floor(DateTime t) => new(t.Ticks - t.Ticks % TimeSpan.TicksPerHour, DateTimeKind.Utc);
+        // każdy inny filtr, także dodany w przyszłości, wyklucza sumy
+        if (q.TargetSids.Length + q.Attributes.Length + q.Statuses.Length + q.LogonTypes.Length > 0) return null;
+        var plain = new EventQuery { Domains = q.Domains, From = q.From, To = q.To, Categories = q.Categories, Actions = q.Actions, EventIds = q.EventIds, Success = q.Success, ExcludeMachineActors = q.ExcludeMachineActors, TargetSids = q.TargetSids, Attributes = q.Attributes, Statuses = q.Statuses, LogonTypes = q.LogonTypes };
+        if (q != plain || q.Domains.Count == 0) return null;
+        DateTime? from = q.From is { } f ? Floor(f.ToUniversalTime().AddTicks(TimeSpan.TicksPerHour - 1)) : null, to = q.To is { } t ? Floor(t.ToUniversalTime()) : null;
+        return from >= to ? null : (from, to);
+    }
+    /// <summary>Pełne godziny z event_hourly, a niepełne brzegi zakresu z samych eventów. Kolumna n to liczba eventów.</summary>
+    private DynamicParameters Summed(EventQuery q, (DateTime? From, DateTime? To) h, out string from, params string[] columns)
+    {
+        var cols = string.Join(", ", columns.Distinct()); var (w, p) = Where(q with { From = null, To = null, ExcludeMachineActors = false }); var raw = Where(q with { From = null, To = null }).Where; var s = new StringBuilder($"SELECT {cols.Replace("time", "hour AS time")}, events AS n FROM event_hourly WHERE {w}");
+        if (q.ExcludeMachineActors) s.Append($" AND machine = {d.Bool(false)}");
+        if (h.From is { } a) { s.Append(" AND hour >= @h0"); p.Add("h0", a); } if (h.To is { } b) { s.Append(" AND hour < @h1"); p.Add("h1", b); }
+        if (q.From is { } f && f.ToUniversalTime() < h.From) { s.Append($" UNION ALL SELECT {cols}, 1 FROM events WHERE {raw} AND time >= @from AND time < @h0"); p.Add("from", f.ToUniversalTime()); }
+        if (q.To is { } t && t.ToUniversalTime() > h.To) { s.Append($" UNION ALL SELECT {cols}, 1 FROM events WHERE {raw} AND time >= @h1 AND time < @to"); p.Add("to", t.ToUniversalTime()); }
+        from = s.ToString(); return p;
+    }
+
     private static readonly Dictionary<string, string> TimelineKeys = new() { ["category"] = "category", ["action"] = "action", ["domain"] = "domain", ["success"] = "CASE WHEN success = @yes THEN 'success' ELSE 'failure' END" };
 
     public Task<IReadOnlyList<Bucket>> TimelineAsync(EventQuery q, string by, bool daily, CancellationToken ct)
     {
-        var (w, p) = Where(q); var key = TimelineKeys[by]; var b = d.Bucket("time", daily); p.Add("yes", true);
+        var key = TimelineKeys[by];
+        if (Hours(q) is { } h)
+        {
+            var hp = Summed(q, h, out var from, "time", by); hp.Add("yes", true); var hb = d.Bucket("time", daily);
+            return Q<Bucket>($"SELECT {hb} AS time, {key} AS \"key\", CAST(sum(n) AS bigint) AS count FROM ({from}) x GROUP BY {hb}, {key} ORDER BY 1", hp, ct);
+        }
+        var (w, p) = Where(q); var b = d.Bucket("time", daily); p.Add("yes", true);
         return Q<Bucket>($"SELECT {b} AS time, {key} AS \"key\", CAST(count(*) AS bigint) AS count FROM events WHERE {w} GROUP BY {b}, {key} ORDER BY 1", p, ct);
     }
 
@@ -162,7 +191,11 @@ public sealed class SqlPanelStore(DbDataSource main, DbDataSource? archive, ISql
         return Q<GroupCount>($"SELECT {Text(key)} AS \"key\", {Text(label)} AS label, CAST(count(*) AS bigint) AS count, min(time) AS first, max(time) AS last FROM events WHERE {w} AND {key} IS NOT NULL GROUP BY {key} ORDER BY count(*) DESC, max(time) DESC{Page}", p, ct);
     }
 
-    public async Task<long> CountAsync(EventQuery q, CancellationToken ct) { var (w, p) = Where(q); return (await Q<long>($"SELECT CAST(count(*) AS bigint) FROM events WHERE {w}", p, ct))[0]; }
+    public async Task<long> CountAsync(EventQuery q, CancellationToken ct)
+    {
+        if (Hours(q) is { } h) { var hp = Summed(q, h, out var from, "domain"); return (await Q<long>($"SELECT CAST(coalesce(sum(n), 0) AS bigint) FROM ({from}) x", hp, ct))[0]; }
+        var (w, p) = Where(q); return (await Q<long>($"SELECT CAST(count(*) AS bigint) FROM events WHERE {w}", p, ct))[0];
+    }
 
     public Task<IReadOnlyList<NameUse>> NamesOfSidAsync(string sid, IReadOnlyCollection<string> domains, CancellationToken ct) => domains.Count == 0 ? Task.FromResult<IReadOnlyList<NameUse>>([]) : Q<NameUse>($"""
         SELECT name, max(dom) AS domain, min(time) AS first, max(time) AS last, CAST(count(*) AS bigint) AS count FROM (

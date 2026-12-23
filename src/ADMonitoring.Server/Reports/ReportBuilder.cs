@@ -9,7 +9,7 @@ using ADMonitoring.Core;
 namespace ADMonitoring.Server;
 
 /// <summary>Tabela raportu. Attention: ile wierszy wymaga uwagi; Total bywa większe niż liczba wierszy, gdy ich zapis przycięto.</summary>
-public sealed record ReportTable(string Id, string Refs, string Title, string Text, string[] Columns, List<string?[]> Rows, int Attention = 0, string? AttentionText = null, bool Truncated = false);
+public sealed record ReportTable(string Id, string Refs, string Title, string Text, string[] Columns, List<string?[]> Rows, int Attention = 0, string? AttentionText = null, bool Truncated = false, string? Warning = null);
 
 public sealed class ReportBuilder(IPanelStore store, NameResolver names)
 {
@@ -28,7 +28,14 @@ public sealed class ReportBuilder(IPanelStore store, NameResolver names)
     public async Task<(ReportRun Run, ReportFiles Files)> BuildAsync(ReportDefinition def, DateTime from, DateTime to, IReadOnlyCollection<string> domains, string by, bool scheduled, bool admin, bool allDomains, DateTime now, CancellationToken ct)
     {
         var pack = ReportPacks.Get(def.Pack) ?? throw new ArgumentException("nieznany zestaw"); var c = new Ctx(def, from.ToUniversalTime(), to.ToUniversalTime(), domains, def.Language == "en", now, admin, allDomains); var tables = new List<ReportTable>();
-        foreach (var s in pack.Sections) tables.Add(await Section(s.Id, c, ct) with { Id = s.Id, Refs = s.Refs });
+        var synced = (await store.DomainsAsync(ct)).ToDictionary(d => d.Domain, d => d.SyncedAt, StringComparer.OrdinalIgnoreCase); string[] stale = [.. c.Domains.Where(d => !synced.TryGetValue(d, out var t) || t < now.AddDays(-1)).Order()];
+        foreach (var s in pack.Sections)
+        {
+            var t = await Section(s.Id, c, ct) with { Id = s.Id, Refs = s.Refs };
+            // pusta tabela bez katalogu wyglądałaby jak „nikt nie ma uprawnień”
+            if (stale.Length > 0 && FromDirectory.Contains(s.Id)) { var w = c.T("NIEPEŁNE: brak aktualnych danych z katalogu AD dla: ", "INCOMPLETE: no current AD directory data for: ") + string.Join(", ", stale); t = t with { Warning = w, Attention = stale.Length, AttentionText = w + (t.Attention > 0 ? $"; {t.AttentionText}: {t.Attention}" : "") }; }
+            tables.Add(t);
+        }
         var id = "r-" + Guid.NewGuid().ToString("N"); var html = Encoding.UTF8.GetBytes(Html(id, pack, c, tables, by)); var csv = Csv(tables, c);
         var run = new ReportRun
         {
@@ -37,6 +44,8 @@ public sealed class ReportBuilder(IPanelStore store, NameResolver names)
         };
         return (run, new() { Html = html, Csv = csv });
     }
+    /// <summary>Sekcje, które bez synchronizacji katalogu są puste albo niepełne.</summary>
+    private static readonly string[] FromDirectory = [ReportPacks.Privileged, ReportPacks.PrivilegedChanges, ReportPacks.PasswordPolicy, ReportPacks.Dormant];
     /// <summary>SHA-256 z HTML, a po nim z paczki CSV; ten sam skrót trafia do podpisu.</summary>
     public static string Hash(byte[] html, byte[] csv) { using var h = IncrementalHash.CreateHash(HashAlgorithmName.SHA256); h.AppendData(html); h.AppendData(csv); return Convert.ToHexStringLower(h.GetHashAndReset()); }
 
@@ -200,6 +209,8 @@ public sealed class ReportBuilder(IPanelStore store, NameResolver names)
         if (c.Admin) foreach (var x in log.Where(x => x.Time >= c.From && x.Time < c.To && (x.Operation is "purge" or "retention"))) Add(c.T("Usuwanie danych", "Data deletion"), c.Time(x.Time)!, x.Details, null);
         foreach (var a in await store.AgentsAsync(ct)) { Add(c.T("Agent", "Agent"), a.Agent, c.T($"ostatni raz: {c.Time(a.SentAt)}, w kolejce: {a.QueuedBatches}", $"last seen: {c.Time(a.SentAt)}, queued: {a.QueuedBatches}"), a.SentAt > c.Now.AddMinutes(-10)); Add(c.T("Agent", "Agent"), a.Agent, c.T($"zgubione zdarzenia od instalacji: {a.MissingEvents}, odrzucone: {a.RejectedEvents}", $"events lost since installation: {a.MissingEvents}, rejected: {a.RejectedEvents}"), a.MissingEvents == 0 && a.RejectedEvents == 0); }
         foreach (var s in (await store.SourcesAsync(ct)).Where(s => c.Domains.Contains(s.Computer[(s.Computer.IndexOf('.') + 1)..], StringComparer.OrdinalIgnoreCase)).OrderBy(s => s.Computer)) Add(c.T("Źródło", "Source"), s.Computer, c.T("ostatnie zdarzenie: ", "last event: ") + c.Time(s.LastEventTime), null);
+        var dir = await store.DomainsAsync(ct);
+        foreach (var n in c.Domains.Order()) { var x = dir.FirstOrDefault(d => d.Domain.Equals(n, StringComparison.OrdinalIgnoreCase)); Add(c.T("Katalog AD", "AD directory"), n, x is null ? c.T("nigdy nie zsynchronizowany", "never synchronized") : c.T("ostatnia synchronizacja: ", "last synchronization: ") + c.Time(x.SyncedAt), x?.SyncedAt > c.Now.AddDays(-1)); }
         // pełne doby UTC bez ani jednego zdarzenia; dni sprzed pierwszego zdarzenia domeny się nie liczą
         var first = c.From.TimeOfDay == TimeSpan.Zero ? c.From : c.From.Date.AddDays(1); var days = await store.TimelineAsync(new() { Domains = c.Domains, From = first, To = c.To }, "domain", true, ct);
         foreach (var d in days.GroupBy(b => b.Key))
@@ -277,7 +288,8 @@ public sealed class ReportBuilder(IPanelStore store, NameResolver names)
         b.Append("</tbody></table>");
         foreach (var t in tables)
         {
-            b.Append($"<h2 id=\"{t.Id}\">{E(t.Title)}</h2>{(t.Refs.Length > 0 ? $"<div class=\"r\">{E(t.Refs)}</div>" : "")}<p class=\"m\">{E(t.Text)}</p>");
+            b.Append($"<h2 id=\"{t.Id}\">{E(t.Title)}</h2>{(t.Refs.Length > 0 ? $"<div class=\"r\">{E(t.Refs)}</div>" : "")}<p class=\"m\">{E(t.Text)}</p>{(t.Warning is null ? "" : $"<p class=\"a\">{E(t.Warning)}</p>")}");
+            if (t.Rows.Count == 0 && t.Warning is not null) continue;
             if (t.Rows.Count == 0) { b.Append($"<p>{E(c.T("Brak pozycji w tym okresie.", "No items in this period."))}</p>"); continue; }
             b.Append("<table><thead><tr>").Append(string.Concat(t.Columns.Select(x => $"<th>{E(x)}</th>"))).Append("</tr></thead><tbody>");
             foreach (var r in t.Rows.Take(HtmlRows)) b.Append("<tr>").Append(string.Concat(r.Select(x => $"<td>{E(x)}</td>"))).Append("</tr>");

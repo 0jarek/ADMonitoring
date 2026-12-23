@@ -298,7 +298,12 @@ Według [4.3](#43-konto-synchronizacji-katalogu-opcjonalne), w każdej domenie, 
 ```
 Baza nie ma żadnego hasła. Wchodzą do niej tylko trzy konta usług, przez Kerberos i tylko z tego serwera.
 
-**SQL Server**: `sqlserver-bazy.sql` (parametry są w nagłówku). Zapytania i prawa sprawdzają testy na SQL Serverze 2022, ale pełnej instalacji na Windows z tym silnikiem jeszcze nie wykonano.
+**SQL Server** 2019 lub nowszy, sprawdzony na 2022 (Server 2025, konta gMSA):
+1. `sqlserver-bazy.sql`: zakłada bazy i konta, parametry są w nagłówku.
+2. Serwer SQL musi mieć certyfikat z CA, któremu ufa `<SERWER>`, z nazwą FQDN serwera SQL. Na serwerze SQL: `.\sqlserver-certyfikat.ps1` (dla instancji nazwanej `-Instance NAZWA`). Skrypt podpina certyfikat i **uruchamia SQL Server ponownie**. Bez tego usługi zgłaszają „certificate chain was issued by an authority that is not trusted”.
+3. W `server.json` ustaw `Provider` i oba połączenia, wzór jest w nagłówku `sqlserver-bazy.sql`. Nie dodawaj `TrustServerCertificate`: wyłącza sprawdzanie, z kim usługa się łączy.
+
+Express wystarcza tylko do prób: baza ma w nim limit 10 GB.
 
 ### 5.6 Serwer aplikacji
 Na `<SERWER>`:

@@ -35,9 +35,13 @@ function Set-GmsaService([string]$Name, [string]$Display, [string]$Command, [str
 }
 
 # Prawo odczytu klucza prywatnego certyfikatu komputera
-function Grant-CertKey([string]$DnsName, [string]$Account) {
+function Find-ServerCert([string]$DnsName) {
     $c = Get-ChildItem Cert:\LocalMachine\My | Where-Object { $_.HasPrivateKey -and $_.NotAfter -gt (Get-Date) -and $_.DnsNameList.Unicode -contains $DnsName } | Sort-Object NotAfter | Select-Object -Last 1
     if (-not $c) { throw "brak certyfikatu dla $DnsName w LocalMachine\My" }
+    $c
+}
+function Grant-CertKey([string]$DnsName, [string]$Account) {
+    $c = Find-ServerCert $DnsName
     $k = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($c)
     $f = if ($k.Key) { $k.Key.UniqueName } else { $k.CspKeyContainerInfo.UniqueKeyContainerName }
     $p = "$env:ProgramData\Microsoft\Crypto\Keys\$f", "$env:ProgramData\Microsoft\Crypto\RSA\MachineKeys\$f" | Where-Object { Test-Path $_ } | Select-Object -First 1

@@ -37,7 +37,7 @@ public sealed class PostgresMaintenanceStore(NpgsqlDataSource main, NpgsqlDataSo
             var v = int.Parse(Path.GetFileNameWithoutExtension(n).Split('-')[^1]);
             if (v <= current || v > target) continue;
             using var r = new StreamReader(asm.GetManifestResourceStream(n)!);
-            await using (var cmd = new NpgsqlCommand(await r.ReadToEndAsync(ct), c)) await cmd.ExecuteNonQueryAsync(ct);
+            await using (var cmd = new NpgsqlCommand(await r.ReadToEndAsync(ct), c) { CommandTimeout = 0 }) await cmd.ExecuteNonQueryAsync(ct);
             await c.ExecuteAsync("INSERT INTO schema_version (version) VALUES (@v)", new { v });
         }
         await tx.CommitAsync(ct);
@@ -81,7 +81,7 @@ public sealed class PostgresMaintenanceStore(NpgsqlDataSource main, NpgsqlDataSo
         var ok = await dst.ExecuteScalarAsync<long>("SELECT count(*) FROM incoming i JOIN events e USING (time, computer, channel, record_id) WHERE e.xml = i.xml AND e.data = i.data", commandTimeout: 0);
         if (ok != count) throw new InvalidOperationException($"Archiwizacja {month:yyyy-MM}: w archiwum {ok} z {count} eventów. Nic nie zostało usunięte.");
         await dtx.CommitAsync(ct);          // najpierw trwałe archiwum, potem usunięcie z głównej bazy
-        await src.ExecuteAsync($"DROP TABLE {part}");
+        await src.ExecuteAsync($"DROP TABLE {part}; DELETE FROM event_hourly WHERE hour >= '{month:yyyy-MM-dd} 00:00+00' AND hour < '{next:yyyy-MM-dd} 00:00+00'", commandTimeout: 0);
         await stx.CommitAsync(ct);
         return count;
     }

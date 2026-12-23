@@ -20,6 +20,7 @@ Tożsamość eventu to czas + komputer + dziennik + oryginalny numer rekordu i j
 | Usługa odbioru zamiast bazy wystawionej do WEC | agent nie ma dostępu do bazy, a między domenami nie ma zaufania |
 | Trzy usługi na trzech kontach | przejęcie panelu nie daje prawa do zmiany danych |
 | Retencja całymi miesiącami | usunięcie partycji jest szybkie, a pojedynczych eventów nikt nie może kasować |
+| Liczby godzinowe obok eventów | wykresy nie czytają całej tabeli; uzupełnia je wyzwalacz w bazie w tej samej transakcji, więc zawsze zgadzają się z eventami |
 | XML obok pól | oryginał jest dowodem, a nowe pola da się z niego wyliczyć później |
 | Dwie grupy w AD, reszta w aplikacji | role dla domen bez mnożenia grup |
 | PostgreSQL jako pierwszy silnik | bez licencji, partycje, kopiowanie binarne; SQL Server przechodzi te same testy |
@@ -35,9 +36,11 @@ Na żywo w środowisku testowym, 2026-12-11 (PostgreSQL 18, serwer WEC i serwer 
 | Restart całego serwera WEC | agent wznowił pracę, kolejka pusta, brakujących 0 |
 | SSO z Windows i z Edge | Kerberos wpuszcza, konto bez grupy dostaje 403, NTLM odrzucony |
 | Usuwanie danych | w wersji 1.5 wnioski w panelu; od 1.6 polecenie `purge` na serwerze z hasłem do bazy, sprawdzone na PostgreSQL w labie |
+| Ataki w labie (1.9): zgadywanie haseł na 15 kontach, Kerberoasting (8 usług, bilety RC4) | oba wykryte i zgłoszone alertem; przy zgadywaniu haseł wszystkie 44 nieudane próby z kontrolera są w bazie |
+| SQL Server 2022 na Windows zamiast PostgreSQL (1.9) | instalacja, panel, raporty i `purge` działają; te same eventy co w PostgreSQL |
 | Rola tylko dla jednej domeny | operator z rolą w jednej domenie obsłuży alert i wyeksportuje CSV, w innej domenie dostaje 403 |
 
-Testy automatyczne: 82, w tym ten sam zestaw dla PostgreSQL 18 i SQL Server 2022.
+Testy automatyczne: 162, w tym ten sam zestaw dla PostgreSQL 18 i SQL Server 2022.
 
 Niesprawdzone na żywo: archiwizacja i usuwanie na danych testowych (są za młode; sprawdzają to testy), archiwizacja dziennika WEC dokładnie w chwili odczytu, kasowanie archiwów WEC po 30 dniach, dłuższa awaria serwera WEC.
 
@@ -46,15 +49,14 @@ Niesprawdzone na żywo: archiwizacja i usuwanie na danych testowych (są za mło
 - **Pliki i udziały** nie są obsługiwane.
 - **Raporty:** pokazują AD, a nie systemy finansowe, bazy ani aplikacje. Zasady haseł to domyślna polityka domeny, bez osobnych polityk (PSO). Odnośniki do ISO 27001 i COBIT nie były sprawdzone z płatnym tekstem norm. Raportów na razie nie usuwa żadne narzędzie, także po okresie przechowywania.
 - **Powiadomienia:** e-mail i syslog sprawdzono w labie na lokalnych odbiornikach, webhook w testach; nie sprawdzono na prawdziwym Teams, Slacku ani z STARTTLS, logowaniem do SMTP i syslogiem po TLS.
-- **Wydajność:** zestawienia liczą się przy każdym wejściu na surowych danych. W środowisku testowym jest ich kilkadziesiąt tysięcy; przy dziesiątkach milionów potrzebne będą tabele podsumowań. Tego nie testowano.
+- **Wydajność:** zmierzona na PostgreSQL, 6 mln eventów z 30 dni (ok. 200 tys. dziennie). Wykresy i liczniki do 40 ms, listy zdarzeń do 20 ms, rankingi (np. kto najczęściej) za 7 dni do 1,6 s, za 30 dni do 2,2 s, raport ogólny za 30 dni 5 s. Większych baz ani SQL Servera przy takiej liczbie nie mierzono. Filtr po nazwie, adresie czy komputerze liczy wykres z samych eventów, więc przy długim okresie trwa dłużej.
 - **Wykresy** powyżej 31 dni dzielą doby według UTC, nie czasu lokalnego. Nie obejmują archiwum.
 - **Archiwizacja** na czas kopiowania miesiąca wstrzymuje zapis nowych eventów (na SQL Serverze wszystkich, na PostgreSQL tylko z tego miesiąca). Agent trzyma je wtedy u siebie.
 - **Jeden serwer:** brak wysokiej dostępności i automatycznych kopii zapasowych. Kopię bazy trzeba ustawić osobno.
-- **SQL Server:** nie wykonano instalacji na Windows z kontami gMSA.
+- **SQL Server:** instalację na Windows z gMSA sprawdzono w labie na wersji Express, z bazą na tym samym serwerze. Baza na osobnym serwerze i instancja nazwana nie były sprawdzone.
 - **Konfiguracja agenta i serwera** jest w pliku `appsettings.Production.json` obok programu (instalatory przyjmują go parametrem `-Settings` i zostawiają przy aktualizacji). Zmiana wymaga restartu usługi.
 - **Reguły własne z progiem** liczą eventy od uruchomienia usługi panelu; seria rozciągnięta na restart może nie dać alertu. Reguły nie łączą różnych zdarzeń w kolejności i nie sprawdzają braku zdarzeń.
 
 ## Dalsze kroki
-1. Tabele podsumowań i test na dużym wolumenie.
-2. Kopia zapasowa jako część instalacji.
-3. Podpisane pliki programu.
+1. Kopia zapasowa jako część instalacji.
+2. Podpisane pliki programu.

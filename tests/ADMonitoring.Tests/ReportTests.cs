@@ -52,6 +52,9 @@ public abstract partial class StoreContract
             Assert.Contains("contoso.test\\jan", string.Concat(CsvLines(f, "privileged")));
             Assert.True(await s.Panel.AddReportAsync(run, f, default));
         }
+        // bez synchronizacji katalogu pusta tabela uprawnień musi mówić, że brakuje danych
+        var blind = (await b.BuildAsync(new() { Name = "R", Pack = "pci" }, from, to, ["contoso.test", "fabrikam.test"], "ja", false, true, true, now, default)).Files; Assert.Contains("NIEPEŁNE: brak aktualnych danych z katalogu AD dla: fabrikam.test", Html(blind)); Assert.Contains(CsvLines(blind, "completeness"), l => l.Contains("fabrikam.test") && l.Contains("nigdy nie zsynchronizowany"));
+        Assert.DoesNotContain("NIEPEŁNE", Html((await b.BuildAsync(new() { Name = "R", Pack = "pci" }, from, to, Contoso, "ja", false, true, true, now, default)).Files));
         // role i dziennik panelu: audytor nic, administrator przy części domen tylko role przycięte do tych domen
         await s.Panel.AddAssignmentAsync(new() { Id = "a1", GroupSid = "S-9", GroupName = "Audytorzy", Role = "auditor", Domains = "contoso.test,tajna.test", CreatedBy = "x", CreatedAt = now }, default); await s.Panel.AuditAsync("S-1", "x", "", "assignment_add", "wpis-dziennika", default);
         async Task<string> Access(bool admin, bool full) => string.Join("\n", CsvLines((await b.BuildAsync(new() { Name = "R", Pack = "general" }, from, now.AddMinutes(5), Contoso, "ja", false, admin, full, now, default)).Files, "panel_access"));
@@ -73,5 +76,40 @@ public abstract partial class StoreContract
         srv.Status = 200; var before = srv.Got.Count; await w.RunAsync(now.AddMinutes(30), TimeZoneInfo.Utc, Contoso, default); var mail = (await srv.Wait(before + 3))[^1]; Assert.Equal(before + 3, srv.Got.Count);
         Assert.Contains("RCPT TO:<szef@firma.test>", mail); Assert.Contains("application/zip", mail); Assert.DoesNotContain("x@y.test", mail); Assert.All(await s.Panel.DeliveriesAsync(ids, default), d => Assert.Equal("sent", d.Status));
         Assert.False(await s.Panel.AddReportAsync(runs[0] with { Id = "drugi" }, new(), default));
+    }
+}
+
+public abstract partial class StoreContract
+{
+    // wykresy i liczniki liczą się z sum godzinowych; wynik ma być identyczny jak z samych eventów
+    [SkippableFact]
+    public async Task Hourly_sums_always_match_events()
+    {
+        var s = await Create(); var now = Now(); var r = new Random(7); (string C, string A, int Id)[] kinds = [("logon", "logon", 4624), ("logon", "logon_failed", 4625), ("group", "member_added", 4728), ("system", "service_installed", 7045)];
+        var all = Enumerable.Range(1, 600).Select(i => { var k = kinds[r.Next(4)]; return E(i, now.AddMinutes(-r.Next(60 * 24 * 9)).AddSeconds(-r.Next(60))) with { Category = k.C, Action = k.A, EventId = k.Id, Success = k.Id != 4625, Domain = r.Next(3) == 0 ? "fabrikam.test" : "contoso.test", ActorName = r.Next(3) switch { 0 => "WS1$", 1 => null, _ => "jan" }, ActorSid = r.Next(5) == 0 ? "S-1-5-18" : null }; }).ToList();
+        foreach (var part in all.Chunk(100)) await s.Ingest.InsertAsync(part, default);
+        Assert.Equal(0, (await s.Ingest.InsertAsync([.. all.Take(150)], default)).Inserted);       // powtórzona paczka nie liczy się drugi raz
+        string[] both = [.. Contoso, "fabrikam.test"];
+        foreach (var domains in new[] { both, Contoso }) foreach (var (from, to) in new (DateTime?, DateTime?)[] { (null, null), (now.AddDays(-7), now), (now.AddDays(-7).AddMinutes(-13), now.AddMinutes(-37)), (now.AddMinutes(-90), now.AddMinutes(-10)), (now.AddMinutes(-20), now), (now.AddDays(-2), null) })
+            foreach (var q in new EventQuery[] { new() { Domains = domains }, new() { Domains = domains, Success = false }, new() { Domains = domains, ExcludeMachineActors = true }, new() { Domains = domains, Categories = ["logon", "group"], EventIds = [4625, 4728] }, new() { Domains = domains, Actions = ["logon"], ExcludeMachineActors = true, Success = true } })
+            {
+                var x = q with { From = from, To = to };
+                var want = all.Where(e => domains.Contains(e.Domain) && (from is null || e.Time >= from) && (to is null || e.Time < to) && (x.Success is null || e.Success == x.Success) && (x.Categories.Length == 0 || x.Categories.Contains(e.Category)) && (x.Actions.Length == 0 || x.Actions.Contains(e.Action)) && (x.EventIds.Length == 0 || x.EventIds.Contains(e.EventId)) && (!x.ExcludeMachineActors || e.ActorName != "WS1$" && e.ActorSid != "S-1-5-18")).ToList();
+                Assert.Equal(want.Count, await s.Panel.CountAsync(x, default));
+                foreach (var by in new[] { "category", "action", "domain", "success" }) foreach (var daily in new[] { true, false })
+                    Assert.Equal(want.GroupBy(e => (daily ? e.Time.Date : e.Time.Date.AddHours(e.Time.Hour), by switch { "category" => e.Category, "action" => e.Action, "domain" => e.Domain, _ => e.Success ? "success" : "failure" })).ToDictionary(g => g.Key, g => (long)g.Count()).OrderBy(g => g.Key),
+                        (await s.Panel.TimelineAsync(x, by, daily, default)).ToDictionary(b => (DateTime.SpecifyKind(b.Time, DateTimeKind.Unspecified), b.Key!), b => b.Count).OrderBy(g => g.Key));
+            }
+        await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => Exec("panel", "UPDATE event_hourly SET events = 0")); await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => Exec("ingest", "DELETE FROM event_hourly"));
+    }
+
+    [SkippableFact]
+    public async Task Hourly_sums_leave_with_the_month()
+    {
+        var s = await Create(); var now = Now(); var old = now.AddMonths(-14); var older = now.AddMonths(-30); var q = new EventQuery { Domains = Contoso };
+        await s.Ingest.InsertAsync([E(1, now), E(2, old), E(3, old), E(4, older)], default); Assert.Equal(4, await s.Panel.CountAsync(q, default));
+        await s.Maintenance.ArchiveMonthAsync(new(old.Year, old.Month, 1), default); Assert.Equal(2, await s.Panel.CountAsync(q, default));
+        await s.Purge.DropMonthAsync(new(older.Year, older.Month, 1), false, default); Assert.Equal(1, await s.Panel.CountAsync(q, default)); Assert.Single(await s.Panel.TimelineAsync(q, "domain", true, default));
+        await s.Ingest.InsertAsync([E(5, old)], default); Assert.Equal(2, await s.Panel.CountAsync(q, default));     // spóźniony event znów się liczy
     }
 }
