@@ -4,6 +4,7 @@ import { qs, useApi, type DirRow } from '../api';
 import { tr } from '../i18n';
 import { L, useScope } from '../scope';
 import { State } from '../ui';
+import { Audits } from './Audits';
 import { dirLink, DirTable } from './Identities';
 
 const dir: [string, string, string, string?][] = [
@@ -22,6 +23,7 @@ export function Reports() {
   const Item = ({ t, s, on }: { t: string; s: string; on: () => void }) => <button className="item" style={{ display: 'grid', gap: 0 }} onClick={on}><b>{t}</b>{s && <span className="muted small">{s}</span>}</button>;
   return <>
     <div className="head"><h1>{tr('Raporty', 'Reports')}</h1></div>
+    <Audits />
     <div className="grid"><div className="card c6"><h2>{tr('Stan kont', 'Account state')}</h2><div className="plist"><Item t={tr('Kto ma uprawnienia administracyjne', 'Who has administrative rights')} s={tr('Członkowie grup uprzywilejowanych, także przez grupy zagnieżdżone.', 'Members of privileged groups, including through nested groups.')} on={() => open('privileged')} />{dir.map(x => <Item key={x[0]} t={x[1]} s={x[2]} on={() => open(x[0])} />)}</div></div>
       <div className="card c6"><h2>{tr('Historia zmian', 'Change history')}</h2><div className="plist">{ev.map(x => <L key={x[0]} className="item" style={{ display: 'grid', gap: 0 }} to={'/zdarzenia' + qs(x[2])}><b>{x[0]}</b>{x[1] && <span className="muted small">{x[1]}</span>}</L>)}</div></div></div>
   </>;

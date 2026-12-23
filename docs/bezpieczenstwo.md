@@ -29,6 +29,7 @@ Wszystkie porty i kierunki: [Wdrożenie: ruch sieciowy](instalacja.md#3-ruch-sie
 - Utrzymanie wykonuje tylko zdefiniowane operacje: aktualizacja schematu, partycje, archiwizacja. Na stałe nie usuwa niczego.
 - Przed usunięciem z głównej bazy archiwizacja sprawdza, czy w archiwum jest każdy event z identycznym XML.
 - Każda operacja trafia do dziennika utrzymania. Wpis zawiera skrót poprzedniego, więc usunięcie lub poprawienie wpisu widać w panelu. Kopia idzie do dziennika Windows.
+- Gotowe raporty i podpisy pod nimi są tylko do dopisywania: konto panelu nie ma prawa ich zmienić ani usunąć. Podpis obejmuje skrót SHA-256 raportu. Administrator bazy może je zmienić razem ze skrótem, więc raport dla audytora warto też wysłać lub zachować poza serwerem.
 - Działania użytkowników panelu (logowania, odmowy, eksport, role, reguły, powiadomienia, raporty) są w osobnym dzienniku, też tylko do dopisywania.
 
 ### Usuwanie danych

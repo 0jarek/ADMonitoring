@@ -44,6 +44,7 @@ Niesprawdzone na żywo: archiwizacja i usuwanie na danych testowych (są za mło
 ## Znane ograniczenia
 - **Treść GPO:** wymaga skryptu na kontrolerach. Ustawienia rejestru mają nazwy kluczy, bez opisów z szablonów ADMX; ustawień, których panel nie rozkłada (np. IPsec, sieci bezprzewodowe), nie widać. Dwie zmiany w ciągu kilku minut łączą się w jedną.
 - **Pliki i udziały** nie są obsługiwane.
+- **Raporty:** pokazują AD, a nie systemy finansowe, bazy ani aplikacje. Zasady haseł to domyślna polityka domeny, bez osobnych polityk (PSO). Odnośniki do ISO 27001 i COBIT nie były sprawdzone z płatnym tekstem norm. Raportów na razie nie usuwa żadne narzędzie, także po okresie przechowywania.
 - **Powiadomienia:** e-mail i syslog sprawdzono w labie na lokalnych odbiornikach, webhook w testach; nie sprawdzono na prawdziwym Teams, Slacku ani z STARTTLS, logowaniem do SMTP i syslogiem po TLS.
 - **Wydajność:** zestawienia liczą się przy każdym wejściu na surowych danych. W środowisku testowym jest ich kilkadziesiąt tysięcy; przy dziesiątkach milionów potrzebne będą tabele podsumowań. Tego nie testowano.
 - **Wykresy** powyżej 31 dni dzielą doby według UTC, nie czasu lokalnego. Nie obejmują archiwum.
@@ -55,5 +56,5 @@ Niesprawdzone na żywo: archiwizacja i usuwanie na danych testowych (są za mło
 
 ## Dalsze kroki
 1. Tabele podsumowań i test na dużym wolumenie.
-2. Cykliczne raporty i kopia zapasowa jako część instalacji.
+2. Kopia zapasowa jako część instalacji.
 3. Podpisane pliki programu.

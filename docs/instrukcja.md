@@ -25,7 +25,7 @@ Język można też zmienić na stronie logowania („English” pod formularzem)
 | **Logowania** | udane i nieudane, przyczyny błędów, skąd, o jakich porach |
 | **Konta i grupy** | użytkownicy, komputery i grupy z AD, także usunięte |
 | **Zasady grupy** | GPO: gdzie podlinkowane, kto i kiedy zmienił |
-| **Raporty** | gotowe zestawienia, np. kto ma uprawnienia administracyjne, konta nieaktywne, hasła bez wygasania |
+| **Raporty** | raporty okresowe i dla audytora (SOX, ISO 27001, PCI DSS, NIS2, RODO) oraz gotowe zestawienia, np. kto ma uprawnienia administracyjne, konta nieaktywne, hasła bez wygasania |
 | **Zbieranie danych** | czy agent, serwery i synchronizacja działają |
 | **Administracja** | role, reguły alertów (także własne), synchronizacja katalogu AD, retencja, dziennik panelu |
 
@@ -144,6 +144,26 @@ Na stronie zasady (**Zasady grupy** > nazwa) sekcja **Co się zmieniło w ustawi
 - Po awarii w trakcie wysyłki ta sama wiadomość może przyjść drugi raz. Przez UDP nie wiadomo, czy wpis dotarł.
 - Hasła i adresy webhooków panel szyfruje i nigdy ich nie pokazuje. Po zmianie serwera hasło trzeba wpisać ponownie.
 
+## Raporty okresowe i dla audytora
+**Raporty > Utwórz raport**: wybierz zestaw, okres (najwyżej 400 dni) i domeny. Wymaga roli Audytor. Członek `ADMonitoring-Admins` może też ustawić **raport cykliczny**: codziennie, co tydzień, co miesiąc albo co kwartał.
+
+| Zestaw | Do czego |
+|---|---|
+| Ogólny | pełny przegląd zmian i stanu AD |
+| SOX | kontrole ogólne IT, odnośniki do COBIT 2019 |
+| ISO/IEC 27001:2022 | zabezpieczenia z załącznika A |
+| PCI DSS 4.0.1 | wymagania 7, 8 i 10 w części, którą realizuje AD |
+| NIS2 | art. 21 ust. 2 i zdarzenia do oceny pod kątem art. 23 |
+| RODO | art. 5 ust. 2, art. 32 i 33 |
+
+- **Raport jest materiałem dowodowym, a nie potwierdzeniem zgodności.** Odnośniki pokazują, do którego wymagania sekcja może się przydać. Każdy raport wymienia też, czego nie obejmuje.
+- Raport to strona do wydruku (albo zapisu jako PDF z przeglądarki) i paczka CSV. Strona pokazuje do 300 pozycji sekcji, CSV do 20 000; gdy było ich więcej, raport to mówi.
+- Uprawnienia administracyjne, konta ryzykowne, zasady haseł oraz stan alertów i agentów są **z chwili utworzenia raportu**, nie z końca okresu. Dlatego do przeglądów dostępu użyj raportu cyklicznego: powstaje zaraz po zakończeniu okresu.
+- Raport cykliczny powstaje po 6:00 czasu serwera, żeby spóźnione zdarzenia zdążyły dojść. Pierwszy obejmuje okres, który trwa w chwili zapisania. Po przestoju serwera panel nadrabia zaległe.
+- **Podpis**: otwórz raport z listy i wybierz „bez uwag” albo „z uwagami” (wtedy notatka jest obowiązkowa). Zapisuje się konto, czas i skrót SHA-256. Raportów i podpisów nie da się w panelu zmienić ani usunąć. Gdyby ktoś zmienił raport w bazie, skrót się nie zgodzi i panel go nie otworzy.
+- Wysyłka idzie przez kanał e-mail z Powiadomień. Domyślnie wiadomość ma tylko liczby i odnośnik; załącznik włącza się osobno, bo raport zawiera nazwy kont i ich uprawnienia.
+- Gotowy raport otworzy ten, kto ma rolę co najmniej Audytor we **wszystkich** domenach raportu. Role i dziennik panelu trafiają tylko do raportów utworzonych przez administratora albo harmonogram.
+
 ## Wyszukiwanie
 - Pole u góry szuka kont, SID-ów, grup, komputerów, adresów i GPO.
 - W filtrach nazwa bez gwiazdki musi pasować w całości, `adm*` znajduje początek. Wielkość liter nie ma znaczenia.
@@ -155,9 +175,9 @@ Do panelu wpuszcza członkostwo w `ADMonitoring` albo `ADMonitoring-Admins`. Na 
 | Rola | Może |
 |---|---|
 | Odczyt | przeglądać i wyszukiwać |
-| Audytor | dodatkowo oryginalny XML i eksport CSV |
+| Audytor | dodatkowo oryginalny XML, eksport CSV, tworzenie i podpisywanie raportów |
 | Operator | dodatkowo obsługa alertów |
-| Administrator | wszystko we wszystkich domenach, poza synchronizacją katalogu i powiadomieniami |
+| Administrator | wszystko we wszystkich domenach, poza synchronizacją katalogu, powiadomieniami i harmonogramem raportów |
 
 Przy kilku grupach liczy się najwyższa rola w danej domenie. Członkowie `ADMonitoring-Admins` mają zawsze pełne prawa. Po instalacji grupa `ADMonitoring` ma odczyt wszystkich domen; ten wpis można odebrać.
 

@@ -137,6 +137,15 @@ public sealed record Alert
     /// <summary>Kiedy alert ostatnio stał się nowy: utworzenie albo ponowne otwarcie.</summary>
     public DateTime OpenedAt { get; init; }
 }
+/// <summary>Gotowy raport bez treści. Sha256 obejmuje HTML i paczkę CSV.</summary>
+public sealed record ReportRun
+{
+    public string Id { get; init; } = ""; public string? DefinitionId { get; init; } public string Name { get; init; } = ""; public string Pack { get; init; } = ""; public string Domains { get; init; } = "";
+    public DateTime PeriodFrom { get; init; } public DateTime PeriodTo { get; init; } public DateTime CreatedAt { get; init; } public string CreatedBy { get; init; } = ""; public string Language { get; init; } = ""; public string Summary { get; init; } = "[]"; public string Sha256 { get; init; } = "";
+}
+public sealed record ReportFiles { public byte[] Html { get; init; } = []; public byte[] Csv { get; init; } = []; }
+public sealed record ReportSignoff { public string Id { get; init; } = ""; public string RunId { get; init; } = ""; public DateTime SignedAt { get; init; } public string UserSid { get; init; } = ""; public string UserName { get; init; } = ""; public string Decision { get; init; } = ""; public string Note { get; init; } = ""; public string Sha256 { get; init; } = ""; }
+public sealed record ReportDelivery { public string RunId { get; init; } = ""; public string Status { get; init; } = ""; public int Attempts { get; init; } public string? Error { get; init; } public DateTime UpdatedAt { get; init; } }
 /// <summary>Stan kanału powiadomień: ile wysłano, ile czeka, ostatni błąd.</summary>
 public sealed record ChannelState { public string Channel { get; init; } = ""; public string Status { get; init; } = ""; public long Count { get; init; } public DateTime Last { get; init; } public string? Error { get; init; } }
 public sealed record AlertNote { public string Id { get; init; } = ""; public string AlertId { get; init; } = ""; public string Author { get; init; } = ""; public string Status { get; init; } = ""; public string Note { get; init; } = ""; public DateTime CreatedAt { get; init; } }
@@ -193,6 +202,18 @@ public interface IPanelStore
     /// <summary>Niewysłane alerty otwarte przed podaną chwilą uznaje za nieudane.</summary>
     Task ExpireNotificationsAsync(DateTime before, DateTime now, CancellationToken ct);
     Task<IReadOnlyList<ChannelState>> NotificationStateAsync(CancellationToken ct);
+
+    /// <summary>false: raport tej definicji za ten okres już jest.</summary>
+    Task<bool> AddReportAsync(ReportRun r, ReportFiles f, CancellationToken ct);
+    Task<IReadOnlyList<ReportRun>> ReportsAsync(int limit, CancellationToken ct);
+    Task<ReportRun?> ReportAsync(string id, CancellationToken ct);
+    Task<ReportFiles?> ReportFilesAsync(string id, CancellationToken ct);
+    /// <summary>Początki okresów, za które definicja ma już raport.</summary>
+    Task<IReadOnlyList<DateTime>> ReportPeriodsAsync(string definitionId, CancellationToken ct);
+    Task AddSignoffAsync(ReportSignoff s, CancellationToken ct);
+    Task<IReadOnlyList<ReportSignoff>> SignoffsAsync(IReadOnlyCollection<string> runIds, CancellationToken ct);
+    Task SaveDeliveryAsync(ReportDelivery d, CancellationToken ct);
+    Task<IReadOnlyList<ReportDelivery>> DeliveriesAsync(IReadOnlyCollection<string> runIds, CancellationToken ct);
 
     Task AuditAsync(string? userSid, string userName, string? ip, string action, string details, CancellationToken ct);
     Task<IReadOnlyList<PanelAuditRow>> PanelAuditAsync(long? beforeId, int limit, CancellationToken ct);

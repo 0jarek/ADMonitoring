@@ -93,6 +93,7 @@ async Task RunPanel()
     b.Services.AddSingleton<MonitoredDomains>(); b.Services.AddSingleton<AccessService>(); b.Services.AddHttpContextAccessor(); b.Services.AddSingleton<NameResolver>(); b.Services.AddHostedService<AlertEngine>();
     b.Services.AddSingleton(new NotifySender((string.IsNullOrEmpty(o.PublicUrl) ? $"https://{(string.IsNullOrEmpty(o.CertificateName) ? Certificates.MachineName() : o.CertificateName)}{(o.Port == 443 ? "" : ":" + o.Port)}" : o.PublicUrl).TrimEnd('/')));
     b.Services.AddSingleton<NotifyChannels>().AddSingleton<NotifyWorker>().AddHostedService(s => s.GetRequiredService<NotifyWorker>());
+    b.Services.AddSingleton<ReportBuilder>().AddHostedService<ReportWorker>();
     b.Services.AddGate((s, ct) => s.GetRequiredService<IPanelStore>().IsReadyAsync(ct), s => Seed.DefaultsAsync(s.GetRequiredService<IPanelStore>(), s.GetRequiredService<AdLookup>(), access, s.GetRequiredService<ILogger<StorageGate>>()));
     b.Services.AddPanelAuth(o); b.Services.AddResponseCompression(x => x.EnableForHttps = false);
     b.WebHost.ConfigureKestrel(k =>

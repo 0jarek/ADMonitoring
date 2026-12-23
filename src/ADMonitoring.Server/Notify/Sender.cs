@@ -21,6 +21,7 @@ public sealed class NotifySender(string baseUrl)
     // bez przekierowań: adres jest sprawdzany przy zapisie, a nie po drodze
     private static readonly HttpClient Http = new(new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false, PooledConnectionLifetime = TimeSpan.FromMinutes(5) }) { Timeout = TimeSpan.FromSeconds(30) };
     private static readonly JsonSerializerOptions Plain = new(JsonSerializerDefaults.Web) { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+    public string BaseUrl => baseUrl;
     public const int DigestFrom = 6, DigestRows = 50;
 
     public static string Sev(string s, bool en) => s switch { "critical" => en ? "Critical" : "Krytyczny", "high" => en ? "High" : "Wysoki", "medium" => en ? "Medium" : "Średni", _ => en ? "Low" : "Niski" };

@@ -213,7 +213,7 @@ Add-ADGroupMember ADMonitoring-Admins -Members <osoba1>, <osoba2>
 | Grupa | Co daje |
 |---|---|
 | `ADMonitoring` | wejście do panelu. Po instalacji ma rolę Odczyt we wszystkich domenach; przydział można zmienić lub odebrać |
-| `ADMonitoring-Admins` | wejście i zawsze pełne prawa we wszystkich domenach. Tylko jej członkowie zmieniają synchronizację katalogu i powiadomienia. Odebrać te prawa można tylko w AD |
+| `ADMonitoring-Admins` | wejście i zawsze pełne prawa we wszystkich domenach. Tylko jej członkowie zmieniają synchronizację katalogu, powiadomienia i harmonogram raportów. Odebrać te prawa można tylko w AD |
 
 Dalsze prawa nadaje się w panelu (**Administracja > Dostęp**) dowolnej grupie z `<DOMENA_UŻ>`, osobno dla każdej domeny:
 
@@ -222,7 +222,7 @@ Dalsze prawa nadaje się w panelu (**Administracja > Dostęp**) dowolnej grupie 
 | Odczyt | przeglądać i wyszukiwać |
 | Audytor | dodatkowo oryginalny XML eventu i eksport CSV |
 | Operator | dodatkowo obsługa alertów |
-| Administrator | wszystko we wszystkich domenach, poza zmianą synchronizacji katalogu i powiadomień |
+| Administrator | wszystko we wszystkich domenach, poza zmianą synchronizacji katalogu, powiadomień i harmonogramu raportów |
 
 ### 4.6 Uprawnienia potrzebne do instalacji
 | Kto | Gdzie | Do czego |

@@ -113,7 +113,7 @@ flowchart TB
     L -- "formularz: limit prób" --> G
     L -- "NTLM" --> N["odmowa"]
     G{"Członek ADMonitoring<br/>lub ADMonitoring-Admins?"} -- "nie" --> N
-    G -- "ADMonitoring-Admins" --> R["pełne prawa we wszystkich domenach,<br/>katalog i powiadomienia"]
+    G -- "ADMonitoring-Admins" --> R["pełne prawa we wszystkich domenach,<br/>katalog, powiadomienia<br/>i harmonogram raportów"]
     G -- "ADMonitoring" --> P["przydziały z panelu:<br/>grupa AD + rola + domeny"]
     P --> D["najwyższa rola w każdej domenie:<br/>odczyt, audytor, operator, administrator"]
 ```

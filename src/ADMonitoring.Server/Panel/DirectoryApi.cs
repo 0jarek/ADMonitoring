@@ -5,8 +5,36 @@ namespace ADMonitoring.Server;
 
 public sealed record Membership(string Guid, string Name, string? Sid, string Domain, bool Privileged, bool Direct);
 
+/// <summary>Konto z prawami grupy uprzywilejowanej. Via: grupy pośrednie, pusty = członek bezpośredni.</summary>
+public sealed record PrivilegedMember(DirectoryRow Group, DirectoryRow Member, string Via);
+
 public static class DirectoryApi
 {
+    /// <summary>Wszyscy, którzy mają dziś uprawnienia administracyjne, także przez grupy zagnieżdżone.</summary>
+    public static async Task<List<PrivilegedMember>> PrivilegedAsync(IPanelStore store, IReadOnlyCollection<string> doms, CancellationToken ct)
+    {
+        var groups = (await store.DirectoryAsync(new() { Domains = doms, Types = [DirectoryTypes.Group], Limit = 20_000 }, ct)).Where(x => WellKnownSids.IsPrivilegedGroup(x.Sid, x.SamName) && !(x.Sid ?? "").EndsWith("-516") && !(x.Sid ?? "").EndsWith("-517"));
+        var result = new List<PrivilegedMember>();
+        foreach (var top in groups)
+        {
+            var seen = new HashSet<string> { top.Guid }; var level = new List<(DirectoryRow G, string Via)> { (top, "") };
+            for (var depth = 0; level.Count > 0 && depth < 15; depth++)
+            {
+                var next = new List<(DirectoryRow, string)>();
+                foreach (var (grp, via) in level)
+                    foreach (var m in await store.MembersAsync([grp.Guid], ct))
+                    {
+                        if (!seen.Add(m.Guid)) continue;
+                        var path = via.Length == 0 ? "" : via;
+                        if (m.Type == DirectoryTypes.Group) next.Add((m, path.Length == 0 ? m.SamName ?? m.Name : $"{path} → {m.SamName ?? m.Name}"));
+                        else result.Add(new(top, m, path));
+                    }
+                level = next;
+            }
+        }
+        return result;
+    }
+
     public static void MapDirectory(this RouteGroupBuilder g)
     {
         g.MapGet("/domains", async (HttpContext http, IPanelStore store, CancellationToken ct) => { var mine = http.Access().Domains(1); return Results.Ok((await store.DomainsAsync(ct)).Where(d => mine.Contains(d.Domain))); });
@@ -35,26 +63,7 @@ public static class DirectoryApi
         g.MapGet("/privileged", async (HttpContext http, IPanelStore store, string? domain, CancellationToken ct) =>
         {
             var mine = http.Access().Domains(1); var doms = string.IsNullOrEmpty(domain) ? mine : [.. mine.Intersect(domain.Split(','), StringComparer.OrdinalIgnoreCase)];
-            var groups = (await store.DirectoryAsync(new() { Domains = doms, Types = [DirectoryTypes.Group], Limit = 20_000 }, ct)).Where(x => WellKnownSids.IsPrivilegedGroup(x.Sid, x.SamName) && !(x.Sid ?? "").EndsWith("-516") && !(x.Sid ?? "").EndsWith("-517"));
-            var result = new List<object>();
-            foreach (var top in groups)
-            {
-                var seen = new HashSet<string> { top.Guid }; var level = new List<(DirectoryRow G, string Via)> { (top, "") };
-                for (var depth = 0; level.Count > 0 && depth < 15; depth++)
-                {
-                    var next = new List<(DirectoryRow, string)>();
-                    foreach (var (grp, via) in level)
-                        foreach (var m in await store.MembersAsync([grp.Guid], ct))
-                        {
-                            if (!seen.Add(m.Guid)) continue;
-                            var path = via.Length == 0 ? "" : via;
-                            if (m.Type == DirectoryTypes.Group) next.Add((m, path.Length == 0 ? m.SamName ?? m.Name : $"{path} → {m.SamName ?? m.Name}"));
-                            else result.Add(new { Group = top.SamName ?? top.Name, GroupSid = top.Sid, GroupGuid = top.Guid, top.Domain, Member = Visible(m, mine), Via = path });
-                        }
-                    level = next;
-                }
-            }
-            return Results.Ok(result);
+            return Results.Ok((await PrivilegedAsync(store, doms, ct)).Select(x => new { Group = x.Group.SamName ?? x.Group.Name, GroupSid = x.Group.Sid, GroupGuid = x.Group.Guid, x.Group.Domain, Member = Visible(x.Member, mine), x.Via }));
         });
 
         g.MapGet("/gpos", async (HttpContext http, IPanelStore store, string? domain, bool? deleted, CancellationToken ct) =>
@@ -92,7 +101,7 @@ public static class DirectoryApi
     }
 
     /// <summary>Członek z domeny, do której użytkownik nie ma prawa: widać, kto jest w grupie, ale bez szczegółów konta.</summary>
-    private static DirectoryRow Visible(DirectoryRow m, IReadOnlyCollection<string> mine) => mine.Contains(m.Domain, StringComparer.OrdinalIgnoreCase) ? m : m with { Data = "{}", Upn = null };
+    internal static DirectoryRow Visible(DirectoryRow m, IReadOnlyCollection<string> mine) => mine.Contains(m.Domain, StringComparer.OrdinalIgnoreCase) ? m : m with { Data = "{}", Upn = null };
 
     private static int LinkOptions(string link, string id)
     {
