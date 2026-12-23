@@ -1,6 +1,6 @@
 namespace ADMonitoring.Core;
 
-public static class DirectoryTypes { public const string User = "user", Computer = "computer", Group = "group", ServiceAccount = "gmsa", Gpo = "gpo", Ou = "ou", Domain = "domain"; }
+public static class DirectoryTypes { public const string User = "user", Computer = "computer", Group = "group", ServiceAccount = "gmsa", Gpo = "gpo", Ou = "ou", Domain = "domain", CertTemplate = "cert_template", CertAuthority = "cert_ca", Pki = "pki"; }
 
 /// <summary>Obiekt AD z migawki katalogu. Guid jest stały przez całe życie obiektu, SID i nazwa mogą się zmienić.</summary>
 public sealed record DirectoryObject

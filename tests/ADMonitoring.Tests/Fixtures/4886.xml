@@ -1,0 +1,8 @@
+<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='Microsoft-Windows-Security-Auditing' Guid='{54849625-5478-4994-a5ba-3e3b0328c30d}'/><EventID>4886</EventID><Version>1</Version><Level>0</Level><Task>12805</Task><Opcode>0</Opcode><Keywords>0x8020000000000000</Keywords><TimeCreated SystemTime='2026-12-23T11:09:10.0869588Z'/><EventRecordID>25060</EventRecordID><Correlation ActivityID='{19dde13a-92cc-0001-cde1-dd19cc92dd01}'/><Execution ProcessID='840' ThreadID='932'/><Channel>Security</Channel><Computer>CONTOSO-DC01.contoso.test</Computer><Security/></System><EventData><Data Name='RequestId'>17</Data><Data Name='Requester'>CONTOSO\Administrator</Data><Data Name='Attributes'>
+ccm:CONTOSO-DC01.contoso.test</Data><Data Name='Subject'>CN=innocent</Data><Data Name='SubjectAlternativeName'>Other Name:
+     Principal Name=jan.admin@contoso.test
+</Data><Data Name='CertificateTemplate'>VPNUser</Data><Data Name='RequestOSVersion'>10.0.26100.2</Data><Data Name='RequestCSPProvider'>Microsoft RSA SChannel Cryptographic Provider</Data><Data Name='RequestClientInfo'>
+	ClientId: 0x9
+	User: CONTOSO\Administrator
+	Machine: CONTOSO-DC01.contoso.test
+	Process: certreq.exe</Data><Data Name='AuthenticationService'>NTLM</Data><Data Name='AuthenticationLevel'>Privacy</Data><Data Name='DCOMorRPC'>DCOM</Data></EventData></Event>

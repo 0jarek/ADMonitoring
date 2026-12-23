@@ -40,12 +40,13 @@ Na żywo w środowisku testowym, 2026-12-11 (PostgreSQL 18, serwer WEC i serwer 
 | SQL Server 2022 na Windows zamiast PostgreSQL (1.9) | instalacja, panel, raporty i `purge` działają; te same eventy co w PostgreSQL |
 | Rola tylko dla jednej domeny | operator z rolą w jednej domenie obsłuży alert i wyeksportuje CSV, w innej domenie dostaje 403 |
 
-Testy automatyczne: 162, w tym ten sam zestaw dla PostgreSQL 18 i SQL Server 2022.
+Testy automatyczne: 172, w tym ten sam zestaw dla PostgreSQL 18 i SQL Server 2022.
 
 Niesprawdzone na żywo: archiwizacja i usuwanie na danych testowych (są za młode; sprawdzają to testy), archiwizacja dziennika WEC dokładnie w chwili odczytu, kasowanie archiwów WEC po 30 dniach, dłuższa awaria serwera WEC.
 
 ## Znane ograniczenia
 - **Treść GPO:** wymaga skryptu na kontrolerach. Ustawienia rejestru mają nazwy kluczy, bez opisów z szablonów ADMX; ustawień, których panel nie rozkłada (np. IPsec, sieci bezprzewodowe), nie widać. Dwie zmiany w ciągu kilku minut łączą się w jedną.
+- **Certyfikaty:** ocena obejmuje to, co jest w AD. Ustawień samego CA (ESC6, ESC7, ESC8, ESC11) nie widać, a zmiana wprost w rejestrze serwera CA (także `certutil -setreg`) nie tworzy zdarzenia CA. Eksport klucza urzędu też go nie tworzy, więc certyfikatów podrobionych skradzionym kluczem panel nie wykryje. Grup w uprawnieniach szablonu nie rozwijamy: grupa, w której przez zagnieżdżenie jest każdy, liczy się jako wymieniona grupa. Zgodność certyfikatu z wnioskodawcą sprawdzamy tylko dla domen z synchronizacją katalogu.
 - **Pliki i udziały** nie są obsługiwane.
 - **Raporty:** pokazują AD, a nie systemy finansowe, bazy ani aplikacje. Zasady haseł to domyślna polityka domeny, bez osobnych polityk (PSO). Odnośniki do ISO 27001 i COBIT nie były sprawdzone z płatnym tekstem norm. Raportów na razie nie usuwa żadne narzędzie, także po okresie przechowywania.
 - **Powiadomienia:** e-mail i syslog sprawdzono w labie na lokalnych odbiornikach, webhook w testach; nie sprawdzono na prawdziwym Teams, Slacku ani z STARTTLS, logowaniem do SMTP i syslogiem po TLS.

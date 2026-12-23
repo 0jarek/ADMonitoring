@@ -37,7 +37,7 @@ public static class PanelSetup
             var a = http.Access();
             return Results.Ok(new { a.Sid, a.Name, a.DisplayName, a.IsAdmin, a.IsRootAdmin, Levels = a.Levels.Where(l => l.Value > 0).ToDictionary(), Version = typeof(PanelSetup).Assembly.GetName().Version?.ToString(3) });
         });
-        g.MapEvents(); g.MapDirectory(); g.MapAlerts(); g.MapSearches(); g.MapReports(); g.MapAdmin();
+        g.MapEvents(); g.MapDirectory(); g.MapPki(); g.MapAlerts(); g.MapSearches(); g.MapReports(); g.MapAdmin();
     }
 }
 

@@ -6,7 +6,7 @@ using ADMonitoring.Core;
 namespace ADMonitoring.Server;
 
 /// <summary>Co 30 s sprawdza nowe eventy. Pozycję trzyma w ustawieniach panelu; klucz alertu nie dopuszcza powtórzeń.</summary>
-public sealed class AlertEngine(IPanelStore store, NameResolver names, ILogger<AlertEngine> log) : BackgroundService
+public sealed partial class AlertEngine(IPanelStore store, NameResolver names, ILogger<AlertEngine> log) : BackgroundService
 {
     private const string PositionKey = "alerts.position";
     private static readonly TimeSpan MaxAge = TimeSpan.FromDays(7);     // przy wczytywaniu starej historii nie zalewamy alertami
@@ -62,14 +62,16 @@ public sealed class AlertEngine(IPanelStore store, NameResolver names, ILogger<A
             await Unit($"event {e.Id} ({e.EventId}, {e.Computer})", async () =>
             {
                 foreach (var h in SingleEventRules.Check(e, dcs, id => gpos.GetValueOrDefault(id)?.Name).Where(h => cfg[h.Rule].Enabled))
-                    await Raise(h.Rule, h.Key, e.Domain, h.Title, h.Details, h.SubjectSid, h.SubjectName, e.Time, e.Time, 1, h.Query, now, ct);
+                    await Raise(h.Rule, h.Key, e.Domain, h.Title, h.Details, h.SubjectSid, h.SubjectName, e.Time, e.Time, 1, h.Query, now, ct, h.Severity);
             });
         if (cfg["gpo_sensitive"].Enabled || cfg["gpo_bypass"].Enabled)
             foreach (var e in fresh.Where(e => e.EventId == GpoContent.EventId && e.CorrelationId is not null && GpoHistory.Trusted(e, dcs)).DistinctBy(e => e.CorrelationId))
                 await Unit($"treść GPO, event {e.Id}", () => Gpo(e, dcs, cfg, now, ct));
         if (cfg["dangerous_acl"].Enabled) await Acl(fresh, domains, Unit, now, ct);
+        if (cfg["cert_impersonation"].Enabled || cfg["cert_powerful"].Enabled) await Unit("certyfikaty", () => Certificates(fresh, domains, dcs, cfg, Unit, now, ct));
         if (fresh.Count > 0) await Thresholds(fresh, cfg, Unit, now, ct);
         if (fresh.Count > 0 && custom.Count > 0) await Unit("reguły własne", () => Custom(custom, fresh, dcs, Unit, now, ct));
+        if (events.Count < 2000 && cfg["cert_template_risk"].Enabled) try { await PkiRisks(domains, settings, now, ct); } catch (Exception ex) when (!ct.IsCancellationRequested) { log.LogError(ex, "Alerty: błąd przy ocenie szablonów certyfikatów."); }
         // stan agentów liczymy co przebieg od nowa, więc błąd tutaj nie wstrzymuje pozycji
         if (events.Count < 2000) try { await Health(cfg, dcs, now, ct); } catch (Exception ex) when (!ct.IsCancellationRequested) { log.LogError(ex, "Alerty: błąd przy sprawdzaniu stanu agentów."); }
 

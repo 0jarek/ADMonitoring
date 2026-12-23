@@ -14,7 +14,7 @@ const text: [string, string, string][] = [['actor', tr('Wykonawca', 'Actor'), an
 const hidden: Record<string, string> = { actorSid: tr('SID wykonawcy', 'Actor SID'), targetSid: tr('SID celu', 'Target SID'), correlationId: tr('Jedna operacja', 'One operation'), objectGuid: tr('Obiekt', 'Object'), objectDn: 'DN', status: 'Status' };
 const all = [...text.map(t => t[0]), ...Object.keys(hidden), 'category', 'action', 'success', 'logonType', 'noMachines', 'privileged'];
 const names: Record<string, string> = { ...Object.fromEntries(text.map(t => [t[0], t[1]])), ...hidden };
-const series = ['logon', ...changeCategories].map(c => ({ key: c, label: categories[c], color: catColor(c) }));
+const series = ['logon', ...changeCategories, 'certificate'].map(c => ({ key: c, label: categories[c], color: catColor(c) }));
 
 export function Events() {
   const [sp, setSp] = useSearchParams(); const s = useScope(); const me = useMe(); const go = useGo();

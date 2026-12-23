@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Runtime.Versioning;
+using System.Security.AccessControl;
 using System.Security.Cryptography.X509Certificates;
 using System.Security.Principal;
 using System.Text;
@@ -125,7 +126,7 @@ public sealed class DirectorySync(HttpClient http, IOptions<AgentOptions> o, ILo
     {
         var sw = System.Diagnostics.Stopwatch.StartNew(); var agent = Net.MachineName(); var snap = Guid.NewGuid().ToString("N");
         using var c = Connect(dom);
-        var root = ((SearchResponse)c.SendRequest(new SearchRequest("", "(objectClass=*)", SearchScope.Base, "defaultNamingContext", "configurationNamingContext"))).Entries[0];
+        var root = ((SearchResponse)c.SendRequest(new SearchRequest("", "(objectClass=*)", SearchScope.Base, "defaultNamingContext", "configurationNamingContext", "rootDomainNamingContext"))).Entries[0];
         var nc = Str(root, "defaultNamingContext")!;
         var head = ((SearchResponse)c.SendRequest(new SearchRequest(nc, "(objectClass=*)", SearchScope.Base, "objectSid", "maxPwdAge", "minPwdLength", "pwdHistoryLength", "lockoutThreshold", "lockoutDuration", "pwdProperties", "ms-DS-MachineAccountQuota", "msDS-Behavior-Version"))).Entries[0];
         var sid = Sid(head, "objectSid")!;
@@ -143,10 +144,75 @@ public sealed class DirectorySync(HttpClient http, IOptions<AgentOptions> o, ILo
             if (buffer.Count >= ChunkSize || page.Cookie.Length == 0) { await Post("api/ingest/directory", new DirectoryChunk(agent, dom.Name, snap, buffer), ct); buffer.Clear(); }
         } while (page.Cookie.Length > 0);
 
+        // szablony i urzędy certyfikacji są wspólne dla lasu; oddaje je jedna z jego domen
+        if (PkiOwner(c, root, d) is { } owner && string.Equals(owner, dom.Name, StringComparison.OrdinalIgnoreCase))
+        {
+            buffer.AddRange(Pki(c, "CN=Public Key Services,CN=Services," + Str(root, "configurationNamingContext"))); count += buffer.Count;
+            if (buffer.Count > 0) await Post("api/ingest/directory", new DirectoryChunk(agent, dom.Name, snap, buffer), ct);
+        }
+
         var data = new Dictionary<string, string>();
         foreach (var a in new[] { "maxPwdAge", "minPwdLength", "pwdHistoryLength", "lockoutThreshold", "lockoutDuration", "pwdProperties", "ms-DS-MachineAccountQuota", "msDS-Behavior-Version" }) if (Str(head, a) is { } v) data[a] = v;
         await Post("api/ingest/directory/complete", new DirectoryComplete(agent, dom.Name, snap, netbios, sid, count, data), ct);
         return (count, sw.ElapsedMilliseconds);
+    }
+
+    /// <summary>Domena główna lasu, a gdy jej nie synchronizujemy, pierwsza z synchronizowanych domen tego lasu.</summary>
+    private static string? PkiOwner(LdapConnection c, SearchResultEntry root, DirectoryConfig d)
+    {
+        var forest = ((SearchResponse)c.SendRequest(new SearchRequest("CN=Partitions," + Str(root, "configurationNamingContext"), "(&(objectClass=crossRef)(nETBIOSName=*))", SearchScope.OneLevel, "nCName", "dnsRoot"))).Entries.Cast<SearchResultEntry>()
+            .Select(e => (Nc: Str(e, "nCName"), Dns: Str(e, "dnsRoot") ?? "")).ToList();
+        var mine = d.Domains.Select(x => x.Name).Where(n => forest.Any(f => string.Equals(f.Dns, n, StringComparison.OrdinalIgnoreCase))).ToList();
+        var top = forest.FirstOrDefault(f => string.Equals(f.Nc, Str(root, "rootDomainNamingContext"), StringComparison.OrdinalIgnoreCase)).Dns;
+        return mine.FirstOrDefault(n => string.Equals(n, top, StringComparison.OrdinalIgnoreCase)) ?? mine.Order(StringComparer.OrdinalIgnoreCase).FirstOrDefault();
+    }
+
+    private static readonly string[] PkiAttributes = ["objectGUID", "objectClass", "cn", "displayName", "whenCreated", "whenChanged", "nTSecurityDescriptor", "msPKI-Certificate-Name-Flag", "msPKI-Enrollment-Flag", "msPKI-RA-Signature", "msPKI-Template-Schema-Version",
+        "msPKI-Minimal-Key-Size", "msPKI-Cert-Template-OID", "pKIExtendedKeyUsage", "msPKI-Certificate-Application-Policy", "msPKI-Certificate-Policy", "dNSHostName", "certificateTemplates", "cACertificate", "msDS-OIDToGroupLink"];
+
+    /// <summary>Szablony certyfikatów, urzędy, NTAuth i kontenery PKI razem z listą uprawnień. Czyta je każde konto domeny.</summary>
+    private static List<DirectoryObject> Pki(LdapConnection c, string pks)
+    {
+        var all = new List<DirectoryObject>();
+        const string filter = "(|(objectClass=pKICertificateTemplate)(objectClass=pKIEnrollmentService)(&(objectClass=msPKI-Enterprise-Oid)(msDS-OIDToGroupLink=*))(cn=NTAuthCertificates)(cn=Public Key Services)(cn=Certificate Templates)(cn=Enrollment Services)(cn=Certification Authorities)(cn=OID))";
+        var req = new SearchRequest(pks, filter, SearchScope.Subtree, PkiAttributes); var page = new PageResultRequestControl(200); req.Controls.Add(page);
+        // bez SACL: jego odczyt wymaga uprawnień administratora, a z nim w zapytaniu AD nie oddałby deskryptora wcale
+        req.Controls.Add(new SecurityDescriptorFlagControl(System.DirectoryServices.Protocols.SecurityMasks.Owner | System.DirectoryServices.Protocols.SecurityMasks.Dacl));
+        do
+        {
+            SearchResponse r;
+            try { r = (SearchResponse)c.SendRequest(req); }
+            catch (DirectoryOperationException ex) when (ex.Response?.ResultCode == ResultCode.NoSuchObject) { return all; }
+            foreach (SearchResultEntry e in r.Entries)
+            {
+                if (e.Attributes["objectGUID"] is null) continue;
+                var cls = e.Attributes["objectClass"]?.GetValues(typeof(string)).Cast<string>().ToHashSet(StringComparer.OrdinalIgnoreCase) ?? [];
+                var type = cls.Contains("pKICertificateTemplate") ? DirectoryTypes.CertTemplate : cls.Contains("pKIEnrollmentService") ? DirectoryTypes.CertAuthority : DirectoryTypes.Pki;
+                var data = new Dictionary<string, string>();
+                foreach (var a in PkiAttributes[7..]) if (a != "cACertificate" && e.Attributes[a] is { Count: > 0 } m) data[a] = string.Join('\n', m.GetValues(typeof(string)).Cast<string>());
+                if (Str(e, "displayName") is { } dn) data["displayName"] = dn;
+                if (e.Attributes["cACertificate"] is { Count: > 0 } ca) data["cACertificate"] = string.Join('\n', ca.GetValues(typeof(byte[])).Cast<byte[]>().Select(CaLine).OfType<string>());
+                if (e.Attributes["nTSecurityDescriptor"] is { Count: > 0 } sd) Security(data, new RawSecurityDescriptor((byte[])sd.GetValues(typeof(byte[]))[0], 0));
+                all.Add(new() { Guid = new Guid((byte[])e.Attributes["objectGUID"]!.GetValues(typeof(byte[]))[0]).ToString("B"), Type = type, Name = Str(e, "cn") ?? e.DistinguishedName, Dn = e.DistinguishedName, CreatedAt = Generalized(e, "whenCreated"), ChangedAt = Generalized(e, "whenChanged"), Data = data });
+            }
+            page.Cookie = r.Controls.OfType<PageResultResponseControl>().Single().Cookie;
+        } while (page.Cookie.Length > 0);
+        return all;
+    }
+
+    /// <summary>„odcisk|ważny do|nazwa”; NTAuth po usunięciu wszystkich urzędów trzyma jeden pusty bajt.</summary>
+    private static string? CaLine(byte[] b)
+    {
+        try { using var x = X509CertificateLoader.LoadCertificate(b); return $"{x.Thumbprint}|{x.NotAfter.ToUniversalTime():yyyy-MM-dd}|{x.Subject}"; } catch (System.Security.Cryptography.CryptographicException) { return null; }
+    }
+
+    /// <summary>Wpisy „A|maska|guid|sid” z pełnymi SID-ami. SDDL skraca grupy domenowe do „DA”, a wtedy nie wiadomo, której domeny dotyczą.</summary>
+    private static void Security(Dictionary<string, string> data, RawSecurityDescriptor sd)
+    {
+        if (sd.Owner is { } o) data["owner"] = o.Value;
+        data["acl"] = string.Join('\n', (sd.DiscretionaryAcl ?? new RawAcl(4, 0)).Cast<GenericAce>().OfType<QualifiedAce>()
+            .Where(a => a.AceQualifier is AceQualifier.AccessAllowed or AceQualifier.AccessDenied && (a.AceFlags & AceFlags.InheritOnly) == 0)
+            .Select(a => $"{(a.AceQualifier == AceQualifier.AccessAllowed ? "A" : "D")}|{(uint)a.AccessMask:x}|{(a is ObjectAce x && (x.ObjectAceFlags & ObjectAceFlags.ObjectAceTypePresent) != 0 ? x.ObjectAceType.ToString() : "")}|{a.SecurityIdentifier.Value}").Distinct());
     }
 
     private async Task Post<T>(string path, T body, CancellationToken ct)

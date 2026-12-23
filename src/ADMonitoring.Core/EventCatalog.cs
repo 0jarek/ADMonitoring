@@ -3,7 +3,7 @@ namespace ADMonitoring.Core;
 public static class Categories
 {
     public const string Logon = "logon", Account = "account", Group = "group", Computer = "computer", Gpo = "gpo",
-        Directory = "directory", Permission = "permission", Policy = "policy", System = "system";
+        Directory = "directory", Permission = "permission", Policy = "policy", System = "system", Certificate = "certificate";
 }
 
 public sealed record CatalogEntry(string Category, string Action);
@@ -40,6 +40,11 @@ public static class EventCatalog
             (4717, "system_access_granted"), (4718, "system_access_removed"));
         S(Categories.System, (1102, "security_log_cleared"), (4697, "service_installed"), (4698, "task_created"), (4699, "task_deleted"),
             (4700, "task_enabled"), (4701, "task_disabled"), (4702, "task_changed"));
+        // urząd certyfikacji (AD CS). Pominięte: 4871 i 4897 (powtórzenia) oraz 4898 (szablon wczytany, bez zmiany)
+        S(Categories.Certificate, (4886, "cert_requested"), (4887, "cert_issued"), (4888, "cert_denied"), (4889, "cert_pending"), (4868, "cert_rejected"), (4870, "cert_revoked"),
+            (4873, "cert_extension_changed"), (4874, "cert_attributes_changed"), (4872, "crl_published"), (4876, "ca_backup"), (4878, "ca_restore"), (4880, "ca_started"), (4881, "ca_stopped"),
+            (4882, "ca_permissions_changed"), (4883, "ca_key_retrieved"), (4884, "ca_cert_imported"), (4885, "ca_audit_changed"), (4890, "ca_manager_settings_changed"), (4891, "ca_config_changed"),
+            (4892, "ca_property_changed"), (4895, "ca_cert_published"), (4896, "ca_rows_deleted"), (4899, "ca_template_changed"), (4900, "ca_template_permissions_changed"));
         m.Add(("System", 104), new(Categories.System, "log_cleared"));
         m.Add(("System", 7045), new(Categories.System, "service_installed"));
         m.Add(("ADMonitoring-GPO", 9101), new(Categories.Gpo, "gpo_content"));       // deploy/gpo-tresc.ps1

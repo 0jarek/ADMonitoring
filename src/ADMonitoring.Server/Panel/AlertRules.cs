@@ -19,6 +19,12 @@ public static class AlertRules
         new("sid_history", "critical", new("Zmiana historii SID", "SID history change"), new("Dopisanie sIDHistory pozwala przejąć uprawnienia innego konta.", "Adding sIDHistory lets an account take over the permissions of another account.")),
         new("gpo_sensitive", "high", new("Groźna zmiana w treści GPO", "Sensitive change in GPO content"), new("W GPO zmieniono skrypt, zadanie, usługę, prawa użytkowników, członków grup, audyt, instalację programu albo ustawienie zabezpieczeń. Wymaga skryptu gpo-tresc.ps1 na kontrolerach.", "A script, task, service, user right, group membership, audit, software installation or security setting changed in a GPO. Requires the gpo-tresc.ps1 script on domain controllers.")),
         new("gpo_bypass", "critical", new("Zmiana plików GPO z pominięciem edytora", "GPO files changed outside the editor"), new("Pliki zasady w SYSVOL zmieniły się, a jej numer wersji nie. Edytor zasad zawsze go podnosi. Wymaga skryptu gpo-tresc.ps1 na kontrolerach.", "The policy files in SYSVOL changed but the version number did not. The policy editor always raises it. Requires the gpo-tresc.ps1 script on domain controllers.")),
+        new("cert_impersonation", "critical", new("Certyfikat na cudze konto", "Certificate for someone else's account"), new("Urząd wydał certyfikat, którym wnioskodawca zaloguje się jako ktoś inny. Zwykłe wydania nie dają alertu. Krytyczny, gdy celem jest administrator albo kontroler domeny. Wymaga eventów z urzędu certyfikacji.", "The CA issued a certificate that lets the requester log on as someone else. Ordinary issuance raises no alert. Critical when the target is an administrator or a domain controller. Requires events from the CA.")),
+        new("cert_powerful", "high", new("Certyfikat, który pozwala działać za innych", "Certificate that allows acting for others"), new("Wydano certyfikat agenta rejestracji albo bez ograniczenia zastosowań (np. podrzędnego urzędu).", "An enrollment agent certificate or one without purpose limits (e.g. a subordinate CA) was issued.")),
+        new("cert_template_risk", "critical", new("Niebezpieczny szablon certyfikatu", "Dangerous certificate template"), new("Szablon wydawany przez urząd albo obiekt PKI pozwala zwykłemu kontu zdobyć cudze uprawnienia. Sprawdzany po każdej synchronizacji katalogu; alert powstaje raz, gdy słabość się pojawi albo zmieni.", "A template issued by a CA or a PKI object lets an ordinary account gain someone else's rights. Checked after every directory synchronization; the alert is raised once, when a weakness appears or changes.")),
+        new("pki_trust_changed", "critical", new("Nowy urząd zaufany do logowania", "New CA trusted for logon"), new("Zmieniono NTAuthCertificates. Certyfikaty urzędów z tej listy służą do logowania w całym lesie.", "NTAuthCertificates was changed. Certificates of the CAs on this list can be used to log on across the forest.")),
+        new("ca_config_changed", "high", new("Zmiana ustawień urzędu certyfikacji", "CA settings changed"), new("Uprawnienia, konfiguracja, audyt lub usunięcie wpisów z bazy urzędu. Krytyczny, gdy urząd zaczyna przyjmować dowolną nazwę z wniosku albo wnioski bez szyfrowania. Wymaga eventów z urzędu.", "CA permissions, configuration, audit or deletion of database rows. Critical when the CA starts accepting any name from the request or unencrypted requests. Requires events from the CA.")),
+        new("pki_object_changed", "medium", new("Zmiana szablonu certyfikatu", "Certificate template change"), new("Utworzenie, edycja, usunięcie lub opublikowanie szablonu albo innego obiektu PKI w AD.", "A template or another PKI object in AD was created, edited, deleted or published.")),
         new("password_spray", "high", Txt.Same("Password spray"), new("Wiele różnych kont z błędnym hasłem z jednego źródła w krótkim czasie.", "Many different accounts with a wrong password from one source in a short time."), new("Liczba kont", "Accounts"), 8, 15),
         new("brute_force", "high", new("Zgadywanie hasła", "Password guessing"), new("Wiele błędnych haseł dla jednego konta.", "Many wrong passwords for one account."), new("Liczba prób", "Attempts"), 10, 10),
         new("success_after_failures", "high", new("Udane logowanie po serii błędów", "Successful logon after failures"), new("Konto zalogowało się zaraz po wielu błędnych hasłach.", "The account signed in right after many wrong passwords."), new("Liczba błędów", "Failures"), 8, 15),
@@ -44,7 +50,32 @@ public static class AlertRules
 /// <summary>Reguły działające na pojedynczym evencie. Progowe są w AlertEngine, bo potrzebują zapytań.</summary>
 public static class SingleEventRules
 {
-    public sealed record Hit(string Rule, Txt Title, Txt Details, string? SubjectSid, string? SubjectName, string Key, Dictionary<string, string> Query);
+    public sealed record Hit(string Rule, Txt Title, Txt Details, string? SubjectSid, string? SubjectName, string Key, Dictionary<string, string> Query, string? Severity = null);
+
+    // ustawienia urzędu, które decydują, na kogo i jak wydaje certyfikaty; reszta (np. adresy list CRL) jest mniej ważna
+    private static readonly string[] CaKeys = ["EditFlags", "InterfaceFlags", "Security", "AuditFilter", "RequestDisposition", "OfficerRights", "EnrollmentAgentRights", "DisableExtensionList", "Active"];
+    private static IEnumerable<Hit> Pki(EventRow e, string key)
+    {
+        Dictionary<string, string> ca = new() { ["category"] = Categories.Certificate, ["computer"] = e.Computer };
+        if (e.Action is "ca_permissions_changed" or "ca_audit_changed" or "ca_manager_settings_changed" or "ca_config_changed" or "ca_rows_deleted" or "ca_key_retrieved")
+        {
+            var value = long.TryParse(e.AttributeValue, out var v) ? v : (long?)null;
+            // 0x40000 (EDITF_ATTRIBUTESUBJECTALTNAME2): SAN z atrybutów wniosku; 0x200 (IF_ENFORCEENCRYPTICERTREQUEST): wymagane szyfrowanie wniosków
+            var danger = e.Action != "ca_config_changed" ? (Txt?)null : e.Attribute == "EditFlags" && (value & 0x40000) != 0 ? new Txt(" Urząd przyjmuje teraz dowolną nazwę z wniosku: z każdego szablonu do logowania można dostać certyfikat na każde konto (ESC6).", " The CA now accepts any name from the request: every logon template can give a certificate for any account (ESC6).")
+                : e.Attribute == "InterfaceFlags" && (value & 0x200) == 0 ? new Txt(" Urząd przyjmuje wnioski bez szyfrowania, co pozwala je przechwytywać i przekazywać (ESC11).", " The CA accepts unencrypted requests, which allows relaying them (ESC11).") : null;
+            var what = e.Action switch { "ca_permissions_changed" => new Txt("uprawnienia", "permissions"), "ca_audit_changed" => new("zakres audytu", "audit scope"), "ca_manager_settings_changed" => new("ograniczenia menedżerów", "manager restrictions"), "ca_rows_deleted" => new("usunięte wpisy z bazy", "deleted database rows"), "ca_key_retrieved" => new("odzyskany klucz prywatny", "private key recovered"), _ => Txt.Same(e.Attribute ?? "?") };
+            yield return new("ca_config_changed", new Txt("Urząd certyfikacji ", "CA ") + $"{e.Computer.Split('.')[0]}: " + what, By(e) + (e.AttributeValue is { Length: > 0 and <= 200 } a ? new Txt($" Wartość: {a}.", $" Value: {a}.") : Txt.Same("")) + (danger ?? Txt.Same("")),
+                e.ActorSid, e.ActorName, key, ca, danger is not null ? "critical" : e.Action == "ca_config_changed" && !CaKeys.Contains(e.Attribute) ? "medium" : "high");
+        }
+        if (e.EventId is not (5136 or 5137 or 5139 or 5141)) yield break;
+        if (e.ObjectDn!.StartsWith("CN=NTAuthCertificates,", StringComparison.OrdinalIgnoreCase) && e.Attribute == "cACertificate" && e.ValueChange == "added")
+            yield return new("pki_trust_changed", new("Zmieniono listę urzędów zaufanych do logowania", "The list of CAs trusted for logon was changed"), By(e), e.ActorSid, e.ActorName, $"{e.CorrelationId}|{e.ObjectGuid}", Corr(e));
+        if (ByMachine(e)) yield break;     // urząd sam zapisuje w AD listy CRL i swój certyfikat
+        if (e.Attribute == "certificateTemplates")
+            yield return new("pki_object_changed", e.ValueChange == "deleted" ? new($"{Rdn(e.ObjectDn)} przestał wydawać szablon {e.AttributeValue}", $"{Rdn(e.ObjectDn)} stopped issuing template {e.AttributeValue}") : new($"{Rdn(e.ObjectDn)} wydaje szablon {e.AttributeValue}", $"{Rdn(e.ObjectDn)} now issues template {e.AttributeValue}"), By(e), e.ActorSid, e.ActorName, $"{e.ObjectGuid}|{e.AttributeValue}|{e.ValueChange}|{e.Time:yyyyMMddHH}", Corr(e));
+        else
+            yield return new("pki_object_changed", new($"Obiekt PKI {Rdn(e.ObjectDn)}: {(e.EventId switch { 5137 => "utworzony", 5141 => "usunięty", _ => "zmieniony" })}", $"PKI object {Rdn(e.ObjectDn)}: {(e.EventId switch { 5137 => "created", 5141 => "deleted", _ => "changed" })}"), By(e), e.ActorSid, e.ActorName, $"{e.ObjectGuid}|{e.EventId == 5141}|{e.ActorSid}|{e.Time:yyyyMMddHH}", new() { ["objectGuid"] = e.ObjectGuid ?? "", ["domain"] = e.Domain });
+    }
 
     private static string Who(EventRow e) => e.ActorName is null ? "?" : string.IsNullOrEmpty(e.ActorDomain) ? e.ActorName : $"{e.ActorDomain}\\{e.ActorName}";
     /// <summary>„Wykonał: X na Y.” w obu językach.</summary>
@@ -81,6 +112,7 @@ public static class SingleEventRules
         }
         if (e.EventId == 5136 && e.ValueChange == "added" && e.Attribute == "servicePrincipalName" && e.ObjectClass == "user")
             yield return new("spn_added", new($"SPN dodany: {Rdn(e.ObjectDn)}", $"SPN added: {Rdn(e.ObjectDn)}"), $"{e.AttributeValue}. " + By(e, false), null, Rdn(e.ObjectDn), $"{e.ObjectGuid}|{e.AttributeValue}|{e.Time:yyyyMMdd}", Corr(e));
+        if (e.Category == Categories.Certificate) foreach (var h in Pki(e, key)) yield return h;
         if (e.Category == Categories.Gpo && !ByMachine(e))
         {
             // edycja GPO to seria eventów, także w podkontenerach Machine i User; jeden alert na GPO i wykonawcę na godzinę

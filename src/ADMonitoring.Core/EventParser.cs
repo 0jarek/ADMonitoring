@@ -74,9 +74,34 @@ public static class EventParser
             e = e with { SourceHost = V("TargetDomainName"), TargetDomain = null };
         else if (id == 9101)        // treść GPO: pola bez nazw, kolejność ustala deploy/gpo-tresc.ps1
             e = e with { ObjectDn = V("Data4"), ObjectClass = "groupPolicyContainer", TargetName = V("Data5"), CorrelationId = V("Data1"), ActorSid = null, ActorName = null };
+        else if (entry.Category == Categories.Certificate)
+            e = Certificate(e, V);
         else if (entry.Category == Categories.Directory)
             e = Directory(e, V);
         return e.ActorSid is null ? e : e with { ActorSidSource = "event" };
+    }
+
+    /// <summary>
+    /// Eventy urzędu certyfikacji. Wykonawcą jest wnioskodawca (Requester), celem tożsamość z certyfikatu, a numer seryjny w CorrelationId
+    /// łączy wydanie z unieważnieniem. Starsze serwery nie mają pól z nazwą, SAN i szablonem; wtedy szablon bierzemy z atrybutów wniosku.
+    /// </summary>
+    private static AuditEvent Certificate(AuditEvent e, Func<string[], string?> v)
+    {
+        string? V(params string[] n) => v(n);
+        if (V("TemplateDSObjectFQDN") is { } dn) return e with { ObjectDn = dn, ObjectClass = "pKICertificateTemplate", TargetName = V("TemplateInternalName") };
+        var attrs = V("Attributes") ?? ""; var serial = V("SerialNumber", "CertificateSerialNumber") is { } s ? CertNames.Serial(s) : null;
+        if (V("Requester") is { } who)
+        {
+            var p = who.Split('\\', 2); var names = CertNames.Read(e.Data);
+            var host = CertNames.Attribute(attrs, "ccm") ?? CertNames.Attribute(attrs, "rmd");
+            e = e with { ActorSid = null, ActorName = p[^1], ActorDomain = p.Length == 2 ? p[0] : null, TargetName = names.Display?.Clip(250), SourceHost = host?.Clip(250) };
+            if ((V("CertificateTemplate") ?? CertNames.Attribute(attrs, "CertificateTemplate")) is { } t) e = e with { Attribute = "certificateTemplate", AttributeValue = t };
+        }
+        else if (V("RevocationReason") is { } r) e = e with { Attribute = "revocationReason", AttributeValue = r };
+        else if (V("Entry", "PropertyName") is { } name) e = e with { TargetName = name.Clip(250), Attribute = name.Clip(250), AttributeValue = V("Value", "PropertyValue") };
+        else if (V("AuditFilter") is { } f) e = e with { Attribute = "AuditFilter", AttributeValue = f };
+        else if (V("RowsDeleted") is { } n) e = e with { Attribute = "RowsDeleted", AttributeValue = n };
+        return e with { CorrelationId = serial, Success = e.Success && e.Action is not ("cert_denied" or "cert_rejected") };
     }
 
     private static AuditEvent Directory(AuditEvent e, Func<string[], string?> v)
@@ -87,6 +112,7 @@ public static class EventParser
         {
             "gplink" or "gpoptions" => Categories.Gpo,
             _ when string.Equals(cls, "groupPolicyContainer", StringComparison.OrdinalIgnoreCase) || (dn?.Contains(",CN=Policies,CN=System,", StringComparison.OrdinalIgnoreCase) ?? false) => Categories.Gpo,
+            _ when dn?.Contains("CN=Public Key Services,CN=Services,CN=Configuration,", StringComparison.OrdinalIgnoreCase) ?? false => Categories.Certificate,
             "ntsecuritydescriptor" => Categories.Permission,
             _ => e.Category,
         };

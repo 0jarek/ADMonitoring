@@ -34,6 +34,8 @@ public sealed class EventFilter
     public int[]? LogonType { get; set; }
     public string? Text { get; set; }
     public bool? NoMachines { get; set; }
+    /// <summary>Szablon, z którego wydano certyfikat (dokładna nazwa).</summary>
+    public string? Template { get; set; }
     /// <summary>Tylko zmiany w grupach uprzywilejowanych.</summary>
     public bool? Privileged { get; set; }
 
@@ -44,7 +46,7 @@ public sealed class EventFilter
         {
             From = From, To = To, Domains = Domain is { Length: > 0 } d ? [.. mine.Intersect(d, StringComparer.OrdinalIgnoreCase)] : mine, Categories = Category ?? [], Actions = Action ?? [], EventIds = EventId ?? [], Success = Success,
             Sid = Sid, ActorSid = ActorSid, Actor = Actor, Target = Target, TargetSids = TargetSid ?? [], Computer = Computer, Ip = Ip, Host = Host, LogonId = LogonId, CorrelationId = CorrelationId, ObjectGuid = ObjectGuid, ObjectDn = ObjectDn,
-            Attributes = Attribute ?? [], Statuses = Status ?? [], LogonTypes = LogonType ?? [], Text = Text, ExcludeMachineActors = NoMachines ?? false,
+            Attributes = Attribute ?? [], Statuses = Status ?? [], LogonTypes = LogonType ?? [], Text = Text, ExcludeMachineActors = NoMachines ?? false, DataField = Template is { Length: > 0 } t ? new("CertificateTemplate", t) : null,
         };
     }
 }

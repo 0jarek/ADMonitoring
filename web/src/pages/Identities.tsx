@@ -8,7 +8,7 @@ import { categories, changeCategories, gpoId, rdn, risks, types, uacText } from 
 import { L, useScope } from '../scope';
 import { catColor, Copy, fmtDay, State, Time } from '../ui';
 
-export const dirLink = (r: DirRow) => (r.type === 'gpo' ? `/gpo/${r.domain}/${gpoId(r.dn) ?? r.guid}` : `/tozsamosc/${r.sid ?? r.guid}`);
+export const dirLink = (r: DirRow) => (r.type === 'gpo' ? `/gpo/${r.domain}/${gpoId(r.dn) ?? r.guid}` : r.type === 'cert_template' ? `/certyfikaty?szablon=${encodeURIComponent(r.guid)}` : r.type === 'cert_ca' || r.type === 'pki' ? '/certyfikaty' : `/tozsamosc/${r.sid ?? r.guid}`);
 const D = ({ t }: { t: string | null }) => (t ? <span className="nowrap num" title={t}>{fmtDay(t)}</span> : <span className="muted">{tr('nigdy', 'never')}</span>);
 
 export function DirTable({ rows }: { rows: DirRow[] }) {
@@ -35,7 +35,7 @@ export function IdentityPage() {
   const tl = useApi<Bucket[]>(i ? '/timeline' + qs({ ...(sd ?? { ...s.params, objectGuid: o?.guid }), by: 'category', daily: daily(s.from, s.to) }) : null); const ips = useApi<Top>(sid ? '/top' + qs({ ...s.params, actorSid: sid, category: 'logon', by: 'ip', limit: 6 }) : null); const hosts = useApi<Top>(sid ? '/top' + qs({ ...s.params, actorSid: sid, category: 'logon', by: 'computer', limit: 6 }) : null);
   if (!i || r.stale) return <State loading={r.loading} error={r.error?.endsWith('(404).') ? tr('Nie ma takiego obiektu w katalogu ani w zebranych zdarzeniach.', 'There is no such object in the directory or in collected events.') : r.error} />;
   const name = o?.samName ?? o?.name ?? i.wellKnown ?? i.names[0]?.name ?? id; const data = JSON.parse(o?.data ?? '{}') as Record<string, string>; const isGroup = o?.type === 'group';
-  const f: Params = tab === 'by' ? { actorSid: sid, category: changeCategories } : tab === 'on' ? { targetSid: sid } : tab === 'logon' ? { actorSid: sid, category: 'logon' } : tab === 'obj' ? { objectGuid: o?.guid } : sid ? { sid } : { objectGuid: o?.guid };
+  const f: Params = tab === 'by' ? { actorSid: sid, category: [...changeCategories, 'certificate'] } : tab === 'on' ? { targetSid: sid } : tab === 'logon' ? { actorSid: sid, category: 'logon' } : tab === 'obj' ? { objectGuid: o?.guid } : sid ? { sid } : { objectGuid: o?.guid };
   const groups = [...i.groups].sort((a, b) => +b.privileged - +a.privileged || +b.direct - +a.direct || a.name.localeCompare(b.name));
   return <>
     <div className="head"><div><h1>{name}</h1><div className="chips" style={{ marginTop: 6 }}><span className="muted">{types[o?.type ?? (i.wellKnown ? 'builtin' : '')] ?? tr('Konto spoza katalogu', 'Account outside the directory')}{o && `, ${o.domain}`}</span>{o?.deletedAt ? <span className="tag bad">{tr('usunięte', 'deleted')} {fmtDay(o.deletedAt)}</span> : o?.enabled === false ? <span className="tag off">{tr('wyłączone', 'disabled')}</span> : o?.enabled ? <span className="tag ok">{tr('włączone', 'enabled')}</span> : null}{i.privileged && <span className="tag bad">{tr('uprzywilejowane', 'privileged')}</span>}{i.risks.map(x => <span key={x} className="tag" title={risks[x]?.[1]}>{risks[x]?.[0] ?? x}</span>)}</div></div></div>

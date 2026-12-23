@@ -12,6 +12,7 @@ import { Events } from './pages/Events';
 import { Alerts } from './pages/Alerts';
 import { Identities, IdentityPage } from './pages/Identities';
 import { Gpos, GpoPage } from './pages/Gpos';
+import { Certificates } from './pages/Certificates';
 import { Logons } from './pages/Logons';
 import { Reports } from './pages/Reports';
 import { Collection } from './pages/Collection';
@@ -38,7 +39,7 @@ function Find() {
   useEffect(() => { const t = setTimeout(() => setD(q.trim()), 200); return () => clearTimeout(t); }, [q]);
   const { data } = useApi<DirRow[]>(d.length > 1 ? '/find' + qs({ q: d }) : null);
   const sid = /^S-1-[\d-]+$/i.test(d), ip = /^[\d.]{7,15}$|:/.test(d);
-  const items = [...(data ?? []).map(r => ({ to: r.type === 'gpo' ? `/gpo/${r.domain}/${/\{.*?\}/.exec(r.dn)?.[0].toUpperCase()}` : `/tozsamosc/${r.sid ?? r.guid}`, a: r.samName ?? r.name, b: `${types[r.type] ?? r.type}, ${r.domain}${r.deletedAt ? tr(', usunięte', ', deleted') : ''}` })),
+  const items = [...(data ?? []).map(r => ({ to: r.type === 'gpo' ? `/gpo/${r.domain}/${/\{.*?\}/.exec(r.dn)?.[0].toUpperCase()}` : r.type === 'cert_template' ? `/certyfikaty?szablon=${encodeURIComponent(r.guid)}` : r.type === 'cert_ca' || r.type === 'pki' ? '/certyfikaty' : `/tozsamosc/${r.sid ?? r.guid}`, a: r.samName ?? r.name, b: `${types[r.type] ?? r.type}, ${r.domain}${r.deletedAt ? tr(', usunięte', ', deleted') : ''}` })),
     ...(sid ? [{ to: `/tozsamosc/${d.toUpperCase()}`, a: d, b: tr('Historia tego SID', 'History of this SID') }] : []), ...(ip ? [{ to: '/zdarzenia' + qs({ ip: d }), a: d, b: tr('Zdarzenia z tego adresu', 'Events from this address') }] : []), ...(d.length > 1 ? [{ to: '/zdarzenia' + qs({ text: d }), a: d, b: tr('Szukaj w zdarzeniach', 'Search in events') }] : [])];
   useEffect(() => { const c = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false); }; addEventListener('mousedown', c); return () => removeEventListener('mousedown', c); }, []);
   const pick = (i: number) => { if (items[i]) { go(items[i].to); setOpen(false); setQ(''); } };
@@ -83,13 +84,13 @@ function Shell({ me, onOut }: { me: Me; onOut: () => void }) {
   return <MeContext.Provider value={me}><div className="app">
     <div className="side"><L className="brand" to="/"><img src="/icon.svg" alt="" />ADMonitoring</L>
       <nav><NL to="/" end>{tr('Przegląd', 'Overview')}</NL><NL to="/alerty">{tr('Alerty', 'Alerts')}{!!alerts?.length && <span className="count">{alerts.length >= 500 ? '500+' : alerts.length}</span>}</NL><NL to="/zdarzenia">{tr('Zdarzenia', 'Events')}</NL><NL to="/logowania">{tr('Logowania', 'Logons')}</NL><div className="sep" />
-        <NL to="/tozsamosci">{tr('Konta i grupy', 'Accounts and groups')}</NL><NL to="/gpo">{tr('Zasady grupy', 'Group Policy')}</NL><NL to="/raporty">{tr('Raporty', 'Reports')}</NL><div className="sep" /><NL to="/zbieranie">{tr('Zbieranie danych', 'Data collection')}</NL>{me.isAdmin && <NL to="/administracja">{tr('Administracja', 'Administration')}</NL>}</nav>
+        <NL to="/tozsamosci">{tr('Konta i grupy', 'Accounts and groups')}</NL><NL to="/gpo">{tr('Zasady grupy', 'Group Policy')}</NL><NL to="/certyfikaty">{tr('Certyfikaty', 'Certificates')}</NL><NL to="/raporty">{tr('Raporty', 'Reports')}</NL><div className="sep" /><NL to="/zbieranie">{tr('Zbieranie danych', 'Data collection')}</NL>{me.isAdmin && <NL to="/administracja">{tr('Administracja', 'Administration')}</NL>}</nav>
       <div className="who"><b title={me.sid}>{me.displayName}</b><button className="btn link small" style={{ justifySelf: 'start' }} onClick={() => setSettings(true)}>{tr('Ustawienia', 'Settings')}</button><button className="btn link small" style={{ justifySelf: 'start' }} onClick={() => void api('/auth/logout', 'POST').finally(() => { try { localStorage.setItem('sso', '0'); } catch { /* */ } onOut(); })}>{tr('Wyloguj', 'Sign out')}</button><span className="muted small">{tr('wersja alfa', 'alpha version')} {me.version}</span></div></div>
     <div><div className="top"><Find /><ScopeBar domains={domains?.map(d => d.domain) ?? []} /></div>
       <main>{Object.keys(me.levels).length === 0 ? <div className="note">{tr('Konto ma wejście do panelu, ale żadna z jego grup nie ma przydzielonej roli. Zgłoś się do administratora ADMonitoring.', 'This account can open the panel, but none of its groups has a role assigned. Contact the ADMonitoring administrator.')}</div> : <Routes>
         <Route path="/" element={<Overview />} /><Route path="/zdarzenia" element={<Events />} /><Route path="/alerty" element={<Alerts />} /><Route path="/logowania" element={<Logons />} />
         <Route path="/tozsamosci" element={<Identities />} /><Route path="/tozsamosc/:id" element={<IdentityPage />} /><Route path="/gpo" element={<Gpos />} /><Route path="/gpo/:domain/:id" element={<GpoPage />} />
-        <Route path="/raporty" element={<Reports />} /><Route path="/zbieranie" element={<Collection />} /><Route path="/administracja/:tab?" element={<Admin />} /><Route path="*" element={<div className="empty">{tr('Nie ma takiej strony.', 'No such page.')}</div>} />
+        <Route path="/certyfikaty" element={<Certificates />} /><Route path="/raporty" element={<Reports />} /><Route path="/zbieranie" element={<Collection />} /><Route path="/administracja/:tab?" element={<Admin />} /><Route path="*" element={<div className="empty">{tr('Nie ma takiej strony.', 'No such page.')}</div>} />
       </Routes>}</main></div>
     {settings && <Settings onClose={() => setSettings(false)} />}
   </div></MeContext.Provider>;

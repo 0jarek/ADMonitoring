@@ -19,13 +19,23 @@ public class AnonymizerTests
     [Fact]
     public void No_organization_data_is_left_in_any_sample_event()
     {
-        string[] secret = ["contoso", "fabrikam", "tailspin", "test.admin", "test.alis", "test.ftomczak", "1000000001", "2000000001", "fe80::c074", "WIN-TEMPLATE01", "WIN-DESKTOP01", "WEC-SRV", "TEST-PC", "TestSvc", "Test-Task", "OU=Test"];
+        string[] secret = ["contoso", "fabrikam", "tailspin", "test.admin", "test.alis", "test.ftomczak", "1000000001", "2000000001", "fe80::c074", "WIN-TEMPLATE01", "WIN-DESKTOP01", "WEC-SRV", "TEST-PC", "TestSvc", "Test-Task", "OU=Test", "jan.admin", "innocent", "VPNUser"];
         foreach (var f in Directory.GetFiles(Path.Combine(AppContext.BaseDirectory, "Fixtures")))
         {
             var a = Anon(File.ReadAllText(f));
             foreach (var s in secret) Assert.False(a.Contains(s, StringComparison.OrdinalIgnoreCase), $"{Path.GetFileName(f)}: zostało {s}\n{a}");
             Assert.NotNull(EventParser.Parse(a, new() { SkipMachineLogons = false }));
         }
+    }
+
+    [Fact]
+    public void Names_inside_certificates_are_hidden_and_match_the_account()
+    {
+        var a = Anon(Ev(4887, ("Requester", @"CONTOSO\anowak"), ("Attributes", "\nCertificateTemplate:FirmaVPN\nccm:PC-KSIEGOWA.contoso.test\nSAN:upn=szef.firmy@contoso.test&amp;dns=tajny.contoso.test"), ("Subject", "CN=\"Nowak, Anna\", OU=Kadry, O=Firma Sp. z o.o., L=Radom, E=anna@firma.pl"),
+            ("SubjectAlternativeName", "Other Name:\n     Principal Name=anowak@contoso.test\nDNS Name=pc-ksiegowa.contoso.test\nDNS Name=CONTOSO\nRFC822 Name=anna@firma.pl\n"), ("CertificateTemplate", "FirmaVPN"), ("SerialNumber", "1a2b")));
+        foreach (var s in new[] { "nowak", "szef", "tajny", "ksiegowa", "kadry", "Firma", "radom", "anna", "contoso" }) Assert.False(a.Contains(s, StringComparison.OrdinalIgnoreCase), $"zostało {s}\n{a}");
+        Assert.Contains("1a2b", a); var user = Field(Anon(Ev(4624, ("TargetUserName", "anowak"), ("TargetDomainName", "CONTOSO"))), "TargetUserName"); Assert.EndsWith("\\" + user, Field(a, "Requester")); Assert.Contains("Principal Name=" + user + "@", a);
+        Assert.Contains(">WebServer<", Anon(Ev(4887, ("CertificateTemplate", "WebServer"))));
     }
 
     [Fact]

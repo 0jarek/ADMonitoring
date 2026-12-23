@@ -16,7 +16,7 @@ export function ago(t: string) {
 /** Czas lokalny przeglądarki, UTC w podpowiedzi. */
 export const Time = ({ t }: { t: string }) => <time className="nowrap num" dateTime={t} title={`${t.replace('T', ' ').slice(0, 23)} UTC`}>{fmt(t)}</time>;
 
-export const catColor = (c: string) => (c === 'logon' ? 'var(--ink3)' : `var(--s${changeCategories.indexOf(c) + 1})`);
+export const catColor = (c: string) => (c === 'logon' ? 'var(--ink3)' : c === 'certificate' ? 'var(--s9)' : `var(--s${changeCategories.indexOf(c) + 1})`);
 export const Cat = ({ c }: { c: string }) => <span className="sev"><i className="dot" style={{ background: catColor(c) }} />{categories[c] ?? c}</span>;
 
 const sevShape: Record<string, [string, ReactNode]> = {

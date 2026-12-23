@@ -10,7 +10,8 @@ import { Cat, Copy, Drawer, Ident, State, Time } from './ui';
 
 function Subject({ e, names, gpos }: { e: EventRow; names: Names; gpos: Names }) {
   const s = subject(e, names, gpos); const d = detail(e, names, gpos);
-  const head = !s.text ? null : s.gpo ? <L to={`/gpo/${s.gpo}`} onClick={x => x.stopPropagation()}>{s.text}</L> : s.id ? <L to={`/tozsamosc/${s.id}`} onClick={x => x.stopPropagation()}>{s.text}</L> : s.text;
+  if (e.category === 'certificate' && e.objectDn) return <>{e.objectClass === 'pKICertificateTemplate' && e.objectGuid ? <L to={`/certyfikaty?szablon=${encodeURIComponent(e.objectGuid.toLowerCase())}`} onClick={x => x.stopPropagation()}>{s.text}</L> : s.text}{d && <span className="muted">{': '}{d}</span>}</>;
+  const head = !s.text || (e.category === 'certificate' && s.text === e.attribute) ? null : s.gpo ? <L to={`/gpo/${s.gpo}`} onClick={x => x.stopPropagation()}>{s.text}</L> : s.id ? <L to={`/tozsamosc/${s.id}`} onClick={x => x.stopPropagation()}>{s.text}</L> : s.text;
   if (e.action === 'member_added' || e.action === 'member_removed') return <><Ident sid={e.memberSid} name={rdn(e.memberName) || null} names={names} /> {e.action === 'member_added' ? '→' : '←'} {head}</>;
   return <>{head}{head && d ? <span className="muted">{': '}{d}</span> : d}</>;
 }
@@ -79,6 +80,7 @@ export function EventDrawer({ id, time, onClose, onOpen }: { id: number; time: s
         {e.targetSid?.startsWith('S-1-5-21') && <Pivot e={e} f={{ sid: e.targetSid }} days={30}>{tr('Historia celu', 'Target history')}</Pivot>}
         {e.memberSid && <Pivot e={e} f={{ sid: e.memberSid }} days={30}>{tr('Historia członka', 'Member history')}</Pivot>}
         {e.objectGuid && <Pivot e={e} f={{ objectGuid: e.objectGuid }} days={90}>{tr('Historia obiektu', 'Object history')}</Pivot>}
+        {e.category === 'certificate' && e.correlationId && !e.objectDn && <Pivot e={e} f={{ correlationId: e.correlationId }} days={400}>{tr('Ten sam certyfikat (wydanie, unieważnienie)', 'Same certificate (issuance, revocation)')}</Pivot>}
         {(e.sourceIp ?? d.origin?.ip) && <Pivot e={e} f={{ ip: e.sourceIp ?? d.origin!.ip }} days={1}>{tr('Ten sam adres IP', 'Same IP address')}</Pivot>}
         <Pivot e={e} f={{ computer: e.computer }} minutes={5}>{tr('Ten komputer, ±5 minut', 'This computer, ±5 minutes')}</Pivot>
       </div></Section>

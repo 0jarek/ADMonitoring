@@ -45,7 +45,7 @@ public sealed class ReportBuilder(IPanelStore store, NameResolver names)
         return (run, new() { Html = html, Csv = csv });
     }
     /// <summary>Sekcje, które bez synchronizacji katalogu są puste albo niepełne.</summary>
-    private static readonly string[] FromDirectory = [ReportPacks.Privileged, ReportPacks.PrivilegedChanges, ReportPacks.PasswordPolicy, ReportPacks.Dormant];
+    private static readonly string[] FromDirectory = [ReportPacks.Privileged, ReportPacks.PrivilegedChanges, ReportPacks.PasswordPolicy, ReportPacks.Dormant, ReportPacks.CertTemplates];
     /// <summary>SHA-256 z HTML, a po nim z paczki CSV; ten sam skrót trafia do podpisu.</summary>
     public static string Hash(byte[] html, byte[] csv) { using var h = IncrementalHash.CreateHash(HashAlgorithmName.SHA256); h.AppendData(html); h.AppendData(csv); return Convert.ToHexStringLower(h.GetHashAndReset()); }
 
@@ -62,9 +62,25 @@ public sealed class ReportBuilder(IPanelStore store, NameResolver names)
         ReportPacks.Policy => Events(c, c.T("Polityki, audyt, zaufanie i dzienniki", "Policies, audit, trusts and logs"), c.T("Zmiany polityk domeny i audytu, relacji zaufania, praw użytkowników oraz wyczyszczone dzienniki. Bez zmian wykonanych przez sam system.", "Changes to domain and audit policies, trusts and user rights, and cleared logs. Changes made by the system itself are excluded."),
             new() { Domains = [], Actions = ["trust_created", "trust_removed", "trust_changed", "kerberos_policy_changed", "domain_policy_changed", "audit_policy_changed", "user_right_assigned", "user_right_removed", "system_access_granted", "system_access_removed", "security_log_cleared", "log_cleared"], ExcludeMachineActors = true }, ct,
             r => r.Action is "security_log_cleared" or "log_cleared", c.T("wyczyszczone dzienniki", "cleared logs")),
+        ReportPacks.CertTemplates => CertTemplates(c, ct),
+        ReportPacks.CertChanges => Events(c, c.T("Zmiany w PKI i unieważnienia", "PKI changes and revocations"), c.T("Zmiany szablonów i obiektów PKI w AD, ustawień urzędów certyfikacji oraz unieważnione certyfikaty. Zwykłe wydania certyfikatów są w panelu, a te na cudze konto w sekcji o alertach.", "Changes to templates and PKI objects in AD, CA settings and revoked certificates. Ordinary issuance is in the panel; certificates for someone else's account are in the alerts section."),
+            new() { Domains = [], Categories = [Categories.Certificate], Actions = CertActions, ExcludeMachineActors = true }, ct, r => r.Action.StartsWith("ca_", StringComparison.Ordinal), c.T("zmiany ustawień urzędów", "CA settings changes")),
         ReportPacks.Privileged => Privileged(c, ct), ReportPacks.PasswordPolicy => PasswordPolicy(c, ct), ReportPacks.Failed => Failed(c, ct), ReportPacks.Gpo => Gpo(c, ct), ReportPacks.Dormant => Dormant(c, ct),
         ReportPacks.Alerts => Alerts(c, ct), ReportPacks.Completeness => Completeness(c, ct), ReportPacks.PanelAccess => PanelAccess(c, ct), _ => throw new ArgumentException(id),
     };
+
+    private static readonly string[] CertActions = ["object_created", "object_modified", "object_deleted", "object_moved", "object_undeleted", "cert_revoked", "ca_permissions_changed", "ca_audit_changed", "ca_manager_settings_changed", "ca_config_changed", "ca_rows_deleted", "ca_key_retrieved", "ca_restore"];
+
+    private async Task<ReportTable> CertTemplates(Ctx c, CancellationToken ct)
+    {
+        var pki = await PkiAudit.LoadAsync(store, c.Domains, ct); var sids = await names.ForSidsAsync(pki.All.SelectMany(o => o.Risks).SelectMany(r => r.Sids), ct); string N(string s) => WellKnownSids.Name(s, c.En) ?? (sids.TryGetValue(s, out var n) ? n.Name : s);
+        string Level(string s) => s switch { "critical" => c.T("krytyczne", "critical"), "high" => c.T("wysokie", "high"), "medium" => c.T("średnie", "medium"), _ => c.T("niskie (nikt go nie wydaje)", "low (not issued by any CA)") };
+        var rows = pki.All.SelectMany(o => o.Risks.Select(r => (o, r))).OrderByDescending(x => PkiAudit.Level(x.r.Severity)).ToList();
+        return new("", "", c.T("Szablony certyfikatów, które dają cudze uprawnienia", "Certificate templates that give away other accounts' rights"), c.T($"Stan z ostatniej synchronizacji katalogu przed utworzeniem raportu ({c.Time(c.Now)}). Sprawdzono szablonów: {pki.Templates.Count}, urzędów: {pki.Authorities.Count}. Ustawień zapisanych tylko na serwerze urzędu (ESC6, ESC7, ESC8, ESC11) raport nie ocenia.", $"State from the last directory synchronization before the report was created ({c.Time(c.Now)}). Templates checked: {pki.Templates.Count}, CAs: {pki.Authorities.Count}. Settings stored only on the CA server (ESC6, ESC7, ESC8, ESC11) are not evaluated."),
+            [c.T("Domena", "Domain"), c.T("Szablon lub obiekt", "Template or object"), c.T("Słabość", "Weakness"), c.T("Waga", "Severity"), c.T("Kto może skorzystać", "Who can use it"), c.T("Wydają go", "Issued by")],
+            [.. rows.Select(x => new string?[] { x.o.Row.Domain, x.o.Name, PkiAudit.Title(x.r.Code).For(c.En) + (x.r.Extra is null ? "" : $": {Rdn(x.r.Extra)}"), Level(x.r.Severity), string.Join(", ", x.r.Sids.Select(N)), x.o is PkiTemplate t ? string.Join(", ", t.PublishedOn) : "" })],
+            rows.Count(x => PkiAudit.Level(x.r.Severity) >= 3), c.T("słabości krytyczne i wysokie", "critical and high weaknesses"));
+    }
 
     /// <summary>Od najnowszego; true = było ich więcej, niż mieści raport.</summary>
     private async Task<(List<EventRow> Rows, bool More)> Load(Ctx c, EventQuery q, CancellationToken ct)
@@ -250,6 +266,8 @@ public sealed class ReportBuilder(IPanelStore store, NameResolver names)
         ["user_created"] = new("utworzenie użytkownika", "user created"), ["user_deleted"] = new("usunięcie użytkownika", "user deleted"), ["user_enabled"] = new("włączenie konta", "account enabled"), ["user_disabled"] = new("wyłączenie konta", "account disabled"), ["account_renamed"] = new("zmiana nazwy konta", "account renamed"),
         ["computer_created"] = new("utworzenie komputera", "computer created"), ["computer_deleted"] = new("usunięcie komputera", "computer deleted"), ["member_added"] = new("dodanie do grupy", "member added"), ["member_removed"] = new("usunięcie z grupy", "member removed"), ["group_created"] = new("utworzenie grupy", "group created"),
         ["group_deleted"] = new("usunięcie grupy", "group deleted"), ["group_changed"] = new("zmiana grupy", "group changed"), ["group_type_changed"] = new("zmiana rodzaju grupy", "group type changed"), ["password_reset"] = new("reset hasła", "password reset"), ["dsrm_password_set"] = new("zmiana hasła DSRM", "DSRM password set"),
+        ["cert_revoked"] = new("unieważnienie certyfikatu", "certificate revoked"), ["ca_permissions_changed"] = new("zmiana uprawnień urzędu", "CA permissions changed"), ["ca_audit_changed"] = new("zmiana audytu urzędu", "CA audit changed"), ["ca_manager_settings_changed"] = new("zmiana ograniczeń menedżerów urzędu", "CA manager restrictions changed"),
+        ["ca_config_changed"] = new("zmiana konfiguracji urzędu", "CA configuration changed"), ["ca_rows_deleted"] = new("usunięcie wpisów z bazy urzędu", "CA database rows deleted"), ["ca_key_retrieved"] = new("odzyskanie klucza prywatnego", "private key recovered"), ["ca_restore"] = new("odtworzenie urzędu z kopii", "CA restored from backup"),
         ["trust_created"] = new("utworzenie zaufania", "trust created"), ["trust_removed"] = new("usunięcie zaufania", "trust removed"), ["trust_changed"] = new("zmiana zaufania", "trust changed"), ["kerberos_policy_changed"] = new("zmiana polityki Kerberos", "Kerberos policy changed"), ["domain_policy_changed"] = new("zmiana polityki domeny", "domain policy changed"),
         ["audit_policy_changed"] = new("zmiana polityki audytu", "audit policy changed"), ["user_right_assigned"] = new("nadanie prawa użytkownika", "user right assigned"), ["user_right_removed"] = new("odebranie prawa użytkownika", "user right removed"), ["system_access_granted"] = new("nadanie prawa logowania", "logon right granted"),
         ["system_access_removed"] = new("odebranie prawa logowania", "logon right removed"), ["security_log_cleared"] = new("wyczyszczenie dziennika zabezpieczeń", "security log cleared"), ["log_cleared"] = new("wyczyszczenie dziennika", "log cleared"),

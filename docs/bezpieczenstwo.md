@@ -62,5 +62,7 @@ CA z jednego lasu trzeba dodać do NTAuth w każdym pozostałym lasie, bo bez te
 
 Co pomaga: serwer CA chroniony jak kontroler domeny, szablony tylko dla Domain Admins i Enterprise Admins (tak ustawia je `ca-szablony.ps1`), dostęp do klucza CA tylko przez HSM. Jeśli takie ryzyko jest nie do przyjęcia, można zrezygnować z NTAuth i synchronizacji w danym lesie: eventy będą zbierane dalej, zabraknie listy kont, GPO i raportów o kontach.
 
+Dostęp do CA nie jest potrzebny ADMonitoring do pracy: szablony czyta zwykłe konto synchronizacji z AD, a zdarzenia CA przychodzą przez WEF, tak jak z kontrolerów. Bazy urzędu nie czytamy, bo wymagałoby to praw na samym CA.
+
 ### Wyłączony audyt
 Aplikacja widzi tylko to, co zapisał kontroler. Wyłączenie audytu jest zdarzeniem (4719) i tworzy alert, a ciszę z serwera zgłasza osobna reguła.

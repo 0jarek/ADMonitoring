@@ -28,6 +28,7 @@ Plik `appsettings.json` w paczkach ma tylko wartości przykładowe. Ustawienia i
 | Baza | PostgreSQL 17 lub nowszy (testowany na 18) z [paczki binarnej dla Windows](https://www.enterprisedb.com/download-postgresql-binaries), na `<SERWER>`. Alternatywa: SQL Server 2019 lub nowszy (`deploy/sqlserver-bazy.sql`) |
 | `<CA>` | Enterprise CA z listą CRL dostępną po HTTP z `<WEC>`, `<SERWER>` i stacji użytkowników |
 | Audyt na kontrolerach | logowania, zarządzanie kontami i grupami, zmiany w usłudze katalogowej (eventy 5136-5141) oraz SACL na katalogu. Bez SACL nie ma zmian atrybutów, GPO ani uprawnień |
+| Audyt certyfikatów (opcjonalnie) | SACL na kontenerze Public Key Services (zmiany szablonów) i podkategoria „Certification Services” na serwerach CA (wydania, unieważnienia), krok 5.11 |
 | DNS | `<WEC>` rozwiązuje nazwy kontrolerów monitorowanych domen (jeśli działa synchronizacja katalogu) i nazwę `<SERWER>`; stacje rozwiązują nazwę `<SERWER>` |
 | Przeglądarki | Edge lub Chrome; dla logowania bez hasła (SSO) adres panelu w `AuthServerAllowlist` (krok 5.8) |
 | Ludzie | administrator serwera oraz osoba przechowująca hasło do usuwania danych, najlepiej ktoś inny |
@@ -343,7 +344,40 @@ Bez tego kroku widać, kto i kiedy zmienił zasadę, ale nie widać, co. Zdarzen
 ```
 Skrypt zakłada dziennik `ADMonitoring-GPO` i zadanie, które co 5 minut działa jako SYSTEM. Pracuje tylko kontroler z rolą PDC, a pozostałe czekają na przejęcie roli. Skrypt czyta SYSVOL i AD, niczego nie zmienia i nie otwiera żadnego połączenia. Pierwszy przebieg zapisuje wszystkie zasady jako punkt odniesienia; zmiana pojawia się w panelu po 5-10 minutach, bo skrypt czeka, aż pliki przestaną się zmieniać.
 
-### 5.11 Powiadomienia (opcjonalnie)
+### 5.11 Certyfikaty AD CS (opcjonalnie)
+Trzy niezależne części. **Żadna nie daje kontom ADMonitoring dostępu do serwera CA ani nowych praw w AD.**
+
+| Co widać | Czego wymaga | Kto to ustawia |
+|---|---|---|
+| Szablony, kto może z nich korzystać, słabości (ESC1-5, 9, 13, 15) | synchronizacji katalogu; te dane czyta każde konto domeny | nic do zrobienia |
+| Kto i kiedy zmienił lub opublikował szablon | SACL w partycji Configuration | raz na las, Enterprise Admin |
+| Wydane, odrzucone i unieważnione certyfikaty, zmiany ustawień CA | audytu na serwerze CA i dodania go do WEF | raz na każdy serwer CA, jego administrator |
+
+Zaktualizuj najpierw serwer i agenta: starszy agent pomija te zdarzenia. Subskrypcja z całym dziennikiem Security nie wymaga zmian; jeśli filtruje po numerach, dopisz 4868, 4870-4900.
+
+**Zmiany szablonów**, raz na las, na kontrolerze domeny głównej jako Enterprise Admin:
+```powershell
+Import-Module ActiveDirectory
+$dn = "AD:CN=Public Key Services,CN=Services,$((Get-ADRootDSE).configurationNamingContext)"
+$acl = Get-Acl $dn -Audit
+$acl.AddAuditRule((New-Object DirectoryServices.ActiveDirectoryAuditRule -ArgumentList @(
+    [Security.Principal.IdentityReference][Security.Principal.SecurityIdentifier]'S-1-1-0',
+    [DirectoryServices.ActiveDirectoryRights]'WriteProperty,CreateChild,DeleteChild,Delete,DeleteTree,WriteDacl,WriteOwner',
+    [Security.AccessControl.AuditFlags]'Success', [DirectoryServices.ActiveDirectorySecurityInheritance]'All')))
+Set-Acl $dn $acl
+```
+
+**Zdarzenia CA**, na każdym serwerze CA:
+1. W GPO dla serwera CA: **Advanced Audit Policy > Object Access > Audit Certification Services**: Success i Failure. Ustawienie samym `auditpol` cofnie najbliższe odświeżenie GPO.
+2. Zakres audytu urzędu (restart usługi trwa kilka sekund):
+```powershell
+certutil -setreg CA\AuditFilter 127; Restart-Service CertSvc
+```
+3. Dodaj serwer do subskrypcji WEF tak jak kontrolery: `NETWORK SERVICE` w lokalnej grupie Event Log Readers i adres WEC w GPO.
+
+Na stronie **Certyfikaty** przy urzędzie pojawi się „Ostatnie zdarzenie”. Przy starcie i zatrzymaniu usługi CA z tym audytem Windows liczy skrót całej bazy; przy bardzo dużej bazie urzędu może to potrwać (wtedy `AuditFilter` 126 pomija start i stop).
+
+### 5.12 Powiadomienia (opcjonalnie)
 **Administracja > Powiadomienia**, jako członek `ADMonitoring-Admins`; opis w [instrukcji](instrukcja.md#powiadomienia). Odnośniki w wiadomościach prowadzą pod `https://<nazwa komputera>`. Jeśli panel ma inny adres, dopisz go do `server.json` jako `"Panel": { "PublicUrl": "https://<adres>" }` i uruchom usługę panelu ponownie.
 
 ## 6. Sprawdzenie
@@ -356,6 +390,8 @@ Skrypt zakłada dziennik `ADMonitoring-GPO` i zadanie, które co 5 minut działa
 `publish.sh`, potem ponownie `install-server.ps1` i `install-agent.ps1` z tymi samymi parametrami (`-Settings` można pominąć, plik zostaje). Schemat bazy aktualizuje usługa utrzymania; w tym czasie agent trzyma eventy u siebie i nic nie ginie.
 
 **Z 1.5 do 1.6:** dane po okresie retencji nie usuwają się już same, a w panelu nie ma wniosków o usunięcie. Żeby móc usuwać, uruchom raz [`haslo-czyszczenia.ps1`](#hasło-do-usuwania-danych). Wpis `FourEyes` w ustawieniach nic już nie robi, można go skasować.
+
+**Do 1.10:** po pierwszej synchronizacji katalogu mogą pojawić się alerty **Niebezpieczny szablon certyfikatu** dla szablonów, które istnieją od dawna. Każdy pojawia się raz.
 
 ## 8. Gdy coś nie działa
 Usługi piszą do dziennika Application, źródła `ADMonitoringAgent`, `ADMonitoringIngest`, `ADMonitoringPanel`, `ADMonitoringMaintenance`.

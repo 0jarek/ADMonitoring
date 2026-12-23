@@ -25,6 +25,7 @@ Język można też zmienić na stronie logowania („English” pod formularzem)
 | **Logowania** | udane i nieudane, przyczyny błędów, skąd, o jakich porach |
 | **Konta i grupy** | użytkownicy, komputery i grupy z AD, także usunięte |
 | **Zasady grupy** | GPO: gdzie podlinkowane, kto i kiedy zmienił |
+| **Certyfikaty** | szablony i ich słabości, urzędy certyfikacji, wydane i unieważnione certyfikaty |
 | **Raporty** | raporty okresowe i dla audytora (SOX, ISO 27001, PCI DSS, NIS2, RODO) oraz gotowe zestawienia, np. kto ma uprawnienia administracyjne, konta nieaktywne, hasła bez wygasania |
 | **Zbieranie danych** | czy agent, serwery i synchronizacja działają |
 | **Administracja** | role, reguły alertów (także własne), synchronizacja katalogu AD, retencja, dziennik panelu |
@@ -127,6 +128,34 @@ Na stronie zasady (**Zasady grupy** > nazwa) sekcja **Co się zmieniło w ustawi
 - **Z pominięciem edytora**: pliki się zmieniły, a numer wersji nie. Edytor zasad zawsze go podnosi, więc ktoś zmienił pliki w SYSVOL bezpośrednio. Powstaje alert krytyczny, a wykonawcy trzeba szukać w logowaniach na kontroler.
 - Alert **Groźna zmiana w treści GPO** powstaje przy zmianie skryptów, zadań, usług, praw użytkowników, członków grup, audytu, instalacji programów i ustawień zabezpieczeń (np. Defender, zapora, autostart).
 - Hasła z preferencji (`cpassword`) nie są zapisywane; widać tylko, że się zmieniły. Inne wartości, także wpisane przez kogoś w rejestrze jawnie, widzi każdy z odczytem domeny, tak jak każdy użytkownik domeny widzi je w SYSVOL.
+
+## Certyfikaty
+Certyfikat z AD CS może zastąpić hasło: kto dostanie certyfikat wystawiony na administratora, zaloguje się jako on, także po zmianie hasła. Strona **Certyfikaty** odpowiada na dwa pytania: czy któryś szablon na to pozwala i czy ktoś to zrobił.
+
+**Szablony.** Panel ocenia każdy szablon po synchronizacji katalogu. Kliknięcie w szablon pokazuje, na czym polega słabość, kto może z niej skorzystać i jak ją usunąć.
+
+| Waga | Kiedy |
+|---|---|
+| Krytyczna | szablon wydaje któryś urząd, a skorzystać może każdy użytkownik lub komputer |
+| Wysoka | skorzystać mogą tylko wymienione konta lub grupy spoza administratorów, albo atak wymaga dodatkowego warunku |
+| Średnia | wymieniona grupa i dodatkowy warunek, albo zwykłe konto może zmienić szablon, którego nikt nie wydaje |
+| Niska | żaden urząd nie wydaje tego szablonu |
+
+**Alerty.** Samo wydanie certyfikatu nie tworzy alertu. Tworzą go:
+
+| Alert | Kiedy |
+|---|---|
+| Certyfikat na cudze konto | nazwa w certyfikacie (UPN, DNS, SID) należy do kogoś innego niż wnioskodawca, a certyfikatem można się logować. Krytyczny, gdy celem jest administrator lub kontroler domeny; o stopień niżej, gdy wnioskował administrator |
+| Certyfikat, który pozwala działać za innych | wydano certyfikat agenta rejestracji albo bez ograniczenia zastosowań |
+| Niebezpieczny szablon | pojawiła się lub zmieniła słabość krytyczna albo wysoka |
+| Nowy urząd zaufany do logowania | zmieniono NTAuthCertificates |
+| Zmiana ustawień urzędu | uprawnienia, konfiguracja, audyt, usunięcie wpisów z bazy. Krytyczny, gdy urząd zaczyna przyjmować dowolną nazwę z wniosku (ESC6) |
+| Zmiana szablonu certyfikatu | utworzenie, edycja, usunięcie, opublikowanie |
+
+Unieważnienia, odmowy i zwykłe wydania są w **Zdarzeniach**, w kategorii Certyfikaty. W szczegółach przycisk **Ten sam certyfikat** łączy wydanie z unieważnieniem.
+
+- Serwer, który wydaje certyfikaty innym (NDES, Intune, systemy kart), z natury wnioskuje w cudzym imieniu. Zwykłe cele łączą się w jeden alert na dobę dla danego konta i szablonu, a administratorzy i kontrolery zawsze dostają osobny.
+- Panel nie widzi ustawień zapisanych tylko na serwerze urzędu: nazwy z atrybutów wniosku (ESC6), menedżerów urzędu (ESC7), strony certsrv (ESC8), wniosków bez szyfrowania (ESC11). Zauważy ich **zmianę** wykonaną konsolą urzędu, ale nie stan zastany ani wpis zmieniony wprost w rejestrze.
 
 ## Powiadomienia
 **Administracja > Powiadomienia > Dodaj kanał**. Kanałów może być do 20, każdy z własnym progiem ważności, domenami, regułami i językiem.

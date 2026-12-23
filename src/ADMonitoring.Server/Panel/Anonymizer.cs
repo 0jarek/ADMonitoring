@@ -77,6 +77,8 @@ public sealed partial class Anonymizer
         "Terminal Server License Servers", "Allowed RODC Password Replication Group", "Denied RODC Password Replication Group", "RAS and IAS Servers",
         "Policies", "System", "Computers", "Configuration", "Schema", "Sites", "Services", "ForeignSecurityPrincipals", "Managed Service Accounts", "Program Data",
         "Microsoft", "AdminSDHolder", "Deleted Objects", "LostAndFound", "Infrastructure", "Machine", "User", "Default-First-Site-Name", "Partitions", "Extended-Rights",
+        "Public Key Services", "Certificate Templates", "Enrollment Services", "Certification Authorities", "NTAuthCertificates", "OID", "AIA", "CDP", "KRA",
+        "Machine", "DomainController", "WebServer", "SubCA", "CA", "CAExchange", "CrossCA", "EFS", "EFSRecovery", "EnrollmentAgent", "MachineEnrollmentAgent", "KerberosAuthentication", "DomainControllerAuthentication", "DirectoryEmailReplication", "SmartcardLogon", "SmartcardUser", "ClientAuth", "CodeSigning", "Workstation", "OCSPResponseSigning", "RASAndIASServer", "UserSignature", "KeyRecoveryAgent",
     };
     // słowa z zamienników: nie traktujemy ich jak nazw, żeby nie podmieniać zamienników drugi raz
     private static readonly HashSet<string> Prefixes = new(StringComparer.OrdinalIgnoreCase) { "user", "group", "host", "dom", "name", "text", "test", "task", "service" };
@@ -88,7 +90,7 @@ public sealed partial class Anonymizer
     private static readonly HashSet<string> AccountFields = new(StringComparer.OrdinalIgnoreCase) { "SamAccountName", "ServiceName", "TargetName", "AccountName", "CallerUserName" };
     // Atrybuty i pola z danymi osobowymi albo opisowymi: cała wartość dostaje zamiennik
     private static readonly HashSet<string> TextFields = new(StringComparer.OrdinalIgnoreCase)
-        { "DisplayName", "HomeDirectory", "HomePath", "ScriptPath", "ProfilePath", "UserWorkstations", "UserParameters", "SidHistory" };
+        { "DisplayName", "HomeDirectory", "HomePath", "ScriptPath", "ProfilePath", "UserWorkstations", "UserParameters", "SidHistory", "TemplateContent", "NewTemplateContent", "OldTemplateContent", "PropertyValue", "PublishURLs", "ExtensionData" };
     // Atrybuty, których wartość jest techniczna i potrzebna do analizy; nazwy, SID-y i DN-y w środku i tak są podmieniane.
     // Każdy inny atrybut (opis, telefon, własne pola firmy) dostaje zamiennik w całości.
     private static readonly HashSet<string> TechnicalAttributes = new(StringComparer.OrdinalIgnoreCase)
@@ -98,6 +100,7 @@ public sealed partial class Anonymizer
         "pwdLastSet", "accountExpires", "lockoutTime", "lastLogon", "lastLogonTimestamp", "badPwdCount", "badPasswordTime", "logonCount", "logonHours", "whenCreated", "whenChanged", "uSNCreated", "uSNChanged", "dSCorePropagationData", "codePage", "countryCode",
         "msDS-SupportedEncryptionTypes", "msDS-Behavior-Version", "msDS-ManagedPasswordInterval", "ms-DS-MachineAccountQuota", "minPwdLength", "minPwdAge", "maxPwdAge", "pwdHistoryLength", "pwdProperties", "lockoutThreshold", "lockoutDuration", "lockOutObservationWindow",
         "trustDirection", "trustType", "trustAttributes", "msDS-PasswordSettingsPrecedence", "msDS-MinimumPasswordLength", "msDS-PasswordComplexityEnabled", "msDS-PasswordReversibleEncryptionEnabled", "msDS-LockoutThreshold",
+        "msPKI-Certificate-Name-Flag", "msPKI-Enrollment-Flag", "msPKI-Private-Key-Flag", "msPKI-RA-Signature", "msPKI-Minimal-Key-Size", "msPKI-Template-Schema-Version", "msPKI-Template-Minor-Revision", "msPKI-Certificate-Application-Policy", "pKIExtendedKeyUsage", "revision",
     };
     private static readonly HashSet<int> GroupEvents = [4727, 4728, 4729, 4730, 4731, 4732, 4733, 4734, 4735, 4737, .. Enumerable.Range(4744, 21), 4799];
 
@@ -142,6 +145,10 @@ public sealed partial class Anonymizer
                 if (Skip(v) || n.EndsWith("DomainName", StringComparison.OrdinalIgnoreCase) || n is "Domain" or "DSName") continue;
                 if (n == "AttributeValue") { _names.TryAdd(v, _whole[v]); continue; }
                 if (TextFields.Contains(n)) { _names.TryAdd(v, o.Token(n == "DisplayName" ? "name" : "text", v)); continue; }
+                if (n is "Requester") { Account(v, "user"); continue; }
+                if (n is "Subject" or "SubjectAlternativeName" or "Attributes" or "RequestClientInfo") { Certificate(n, v); continue; }
+                if (n is "CertificateTemplate" or "TemplateInternalName" or "KeyContainer") { _names.TryAdd(v, o.Token("name", v)); continue; }
+                if (n == "Value" && id == 4891) { _names.TryAdd(v, o.Token("text", v)); _whole.TryAdd(v, o.Token("text", v)); continue; }
                 if (n == "UserPrincipalName") { Account(v, "user"); continue; }
                 // zadania harmonogramu: ścieżka \Firma\Kopia; wbudowane \Microsoft\... zostają
                 if (n == "TaskName") { if (!v.StartsWith(@"\Microsoft\", StringComparison.OrdinalIgnoreCase)) foreach (var seg in v.Split('\\', StringSplitOptions.RemoveEmptyEntries)) _names.TryAdd(seg, o.Token("task", seg)); continue; }
@@ -149,6 +156,27 @@ public sealed partial class Anonymizer
                 if (HostFields.Contains(n)) { Host(v.TrimStart('\\')); continue; }
                 if (n.EndsWith("UserName", StringComparison.OrdinalIgnoreCase) || n.EndsWith("AccountName", StringComparison.OrdinalIgnoreCase) || AccountFields.Contains(n))
                     Account(v, GroupEvents.Contains(id) && n == "TargetUserName" ? "group" : "user");
+            }
+        }
+
+        /// <summary>Nazwy ze środka certyfikatu i wniosku: podmiot, SAN, komputer i konto wnioskodawcy.</summary>
+        private void Certificate(string field, string v)
+        {
+            if (field == "Subject")
+            {
+                foreach (Match m in SubjectPart().Matches(v)) { var x = m.Groups[2].Value.Trim().Trim('"'); if (x.Contains('@')) Account(x, "user"); else if (x.Contains('.') && !x.Contains(' ') && m.Groups[1].Value is "CN") Host(x); else if (!Skip(x)) _names.TryAdd(x, o.Token("name", x)); }
+                return;
+            }
+            var names = CertNames.Read(new Dictionary<string, string> { [field] = v });
+            foreach (var u in names.Upns) Account(u, "user");
+            foreach (var d in names.Dns) if (_domains.Contains(d)) { } else if (_netbios.Contains(d)) _names.TryAdd(d, Case(o.DomainLabel(d), d)); else Host(d);
+            foreach (var line in v.Split('\n').Select(l => l.Trim()))
+            {
+                if (line.IndexOfAny([':', '=']) is not (> 0 and var i)) continue; var key = line[..i]; var x = line[(i + 1)..].Trim(); if (x.Length == 0) continue;
+                if (key is "ccm" or "rmd" or "cdc" or "Machine") Host(x);
+                else if (key is "CertificateTemplate") { if (!Skip(x)) _names.TryAdd(x, o.Token("name", x)); }
+                else if (key is "User" || x.Contains('@') && !x.Contains('&')) Account(x, "user");
+                else if (field == "SubjectAlternativeName" && Dn().IsMatch(x)) Certificate("Subject", x);
             }
         }
 
@@ -241,6 +269,7 @@ public sealed partial class Anonymizer
 
     [GeneratedRegex(@"S-1-5-21-(\d+-\d+-\d+)")] private static partial Regex DomainSid();
     [GeneratedRegex(@"^(CN|OU|DC)=.+,DC=[\w-]+$", RegexOptions.IgnoreCase)] private static partial Regex Dn();
+    [GeneratedRegex(@"(?:^|,\s*)(CN|OU|O|L|S|ST|E|G|SN|T|STREET)=(""[^""]*""|(?:\\.|[^,])*)")] private static partial Regex SubjectPart();
     [GeneratedRegex(@"\bDC=[\w-]+(?:,DC=[\w-]+)*", RegexOptions.IgnoreCase)] private static partial Regex DcPath();
     [GeneratedRegex(@"\b(CN|OU)=((?:\\.|[^,;\\<>""'\r\n])+)", RegexOptions.IgnoreCase)] private static partial Regex RdnValue();
     [GeneratedRegex(@"(?<=\\\\)(?!host-)[A-Za-z0-9-]+(?=\\)")] private static partial Regex Unc();
