@@ -42,7 +42,7 @@ Testy automatyczne: 82, w tym ten sam zestaw dla PostgreSQL 18 i SQL Server 2022
 Niesprawdzone na żywo: archiwizacja i usuwanie na danych testowych (są za młode; sprawdzają to testy), archiwizacja dziennika WEC dokładnie w chwili odczytu, kasowanie archiwów WEC po 30 dniach, dłuższa awaria serwera WEC.
 
 ## Znane ograniczenia
-- **Treść GPO:** widać, kto i kiedy zmienił zasadę, jej wersję i podlinkowanie, ale nie samo ustawienie. Leży ono w plikach SYSVOL, których agent nie czyta.
+- **Treść GPO:** wymaga skryptu na kontrolerach. Ustawienia rejestru mają nazwy kluczy, bez opisów z szablonów ADMX; ustawień, których panel nie rozkłada (np. IPsec, sieci bezprzewodowe), nie widać. Dwie zmiany w ciągu kilku minut łączą się w jedną.
 - **Pliki i udziały** nie są obsługiwane.
 - **Powiadomienia:** e-mail i syslog sprawdzono w labie na lokalnych odbiornikach, webhook w testach; nie sprawdzono na prawdziwym Teams, Slacku ani z STARTTLS, logowaniem do SMTP i syslogiem po TLS.
 - **Wydajność:** zestawienia liczą się przy każdym wejściu na surowych danych. W środowisku testowym jest ich kilkadziesiąt tysięcy; przy dziesiątkach milionów potrzebne będą tabele podsumowań. Tego nie testowano.
@@ -54,7 +54,6 @@ Niesprawdzone na żywo: archiwizacja i usuwanie na danych testowych (są za mło
 - **Reguły własne z progiem** liczą eventy od uruchomienia usługi panelu; seria rozciągnięta na restart może nie dać alertu. Reguły nie łączą różnych zdarzeń w kolejności i nie sprawdzają braku zdarzeń.
 
 ## Dalsze kroki
-1. Treść zmian GPO przez porównanie raportów ustawień.
-2. Tabele podsumowań i test na dużym wolumenie.
-3. Cykliczne raporty i kopia zapasowa jako część instalacji.
-4. Podpisane pliki programu.
+1. Tabele podsumowań i test na dużym wolumenie.
+2. Cykliczne raporty i kopia zapasowa jako część instalacji.
+3. Podpisane pliki programu.

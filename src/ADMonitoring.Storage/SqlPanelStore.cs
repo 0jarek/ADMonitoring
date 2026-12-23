@@ -171,6 +171,8 @@ public sealed class SqlPanelStore(DbDataSource main, DbDataSource? archive, ISql
         GROUP BY name ORDER BY max(time) DESC
         """, new { sid, domains = d.List(domains) }, ct);
 
+    public Task<IReadOnlyList<EventFull>> GpoContentAsync(string domain, string dn, DateTime to, int limit, CancellationToken ct) =>
+        Q<EventFull>($"SELECT {RowColumns}, data, '' AS xml, received_at FROM events WHERE event_id = 9101 AND domain = @domain AND lower(object_dn) = @dn AND time <= @to ORDER BY time DESC, id DESC{Page}", new { domain, dn = dn.ToLowerInvariant(), to = to.ToUniversalTime(), offset = 0, limit }, ct);
     public Task<IReadOnlyList<EventFull>> NewEventsAsync(long afterId, int limit, CancellationToken ct) =>
         Q<EventFull>($"SELECT {RowColumns}, data, '' AS xml, received_at FROM events WHERE id > @afterId ORDER BY id{Page}", new { afterId, offset = 0, limit }, ct);
     public async Task<long> MaxEventIdAsync(CancellationToken ct) => (await Q<long>("SELECT coalesce(max(id), 0) FROM events", null, ct))[0];

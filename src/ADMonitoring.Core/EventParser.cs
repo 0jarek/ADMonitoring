@@ -72,6 +72,8 @@ public static class EventParser
         }
         else if (id == 4740)        // blokada: w TargetDomainName jest komputer, z którego przyszły błędne hasła
             e = e with { SourceHost = V("TargetDomainName"), TargetDomain = null };
+        else if (id == 9101)        // treść GPO: pola bez nazw, kolejność ustala deploy/gpo-tresc.ps1
+            e = e with { ObjectDn = V("Data4"), ObjectClass = "groupPolicyContainer", TargetName = V("Data5"), CorrelationId = V("Data1"), ActorSid = null, ActorName = null };
         else if (entry.Category == Categories.Directory)
             e = Directory(e, V);
         return e.ActorSid is null ? e : e with { ActorSidSource = "event" };

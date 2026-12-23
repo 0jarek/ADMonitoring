@@ -119,6 +119,15 @@ Alert ma jeden z czterech statusów: **Nowy** → **W toku** → **Zamknięty** 
 
 Notatka nie jest obowiązkowa, ale zostaje w historii alertu razem z nazwą osoby i godziną. Alerty obsługuje rola Operator i wyższe; ✕ w prawym górnym rogu tylko zamyka panel ze szczegółami.
 
+## Treść zmian GPO
+Na stronie zasady (**Zasady grupy** > nazwa) sekcja **Co się zmieniło w ustawieniach** pokazuje każde ustawienie przed zmianą i po niej, a **Obecne ustawienia** ostatni znany stan. Potrzebny jest skrypt na kontrolerach: [Wdrożenie: treść GPO](instalacja.md#510-treść-gpo-opcjonalnie).
+
+- Obejmuje rejestr (szablony administracyjne), zabezpieczenia, prawa użytkowników, audyt, skrypty i preferencje. Nazwy ustawień rejestru to klucze, nie opisy z edytora. Ze skryptów i instalatorów widać tylko to, że plik się zmienił (rozmiar i SHA-256).
+- „Wersję podnosił” to osoba ze zdarzeń AD z tego samego czasu. Sama treść nie mówi, kto ją zapisał.
+- **Z pominięciem edytora**: pliki się zmieniły, a numer wersji nie. Edytor zasad zawsze go podnosi, więc ktoś zmienił pliki w SYSVOL bezpośrednio. Powstaje alert krytyczny, a wykonawcy trzeba szukać w logowaniach na kontroler.
+- Alert **Groźna zmiana w treści GPO** powstaje przy zmianie skryptów, zadań, usług, praw użytkowników, członków grup, audytu, instalacji programów i ustawień zabezpieczeń (np. Defender, zapora, autostart).
+- Hasła z preferencji (`cpassword`) nie są zapisywane; widać tylko, że się zmieniły. Inne wartości, także wpisane przez kogoś w rejestrze jawnie, widzi każdy z odczytem domeny, tak jak każdy użytkownik domeny widzi je w SYSVOL.
+
 ## Powiadomienia
 **Administracja > Powiadomienia > Dodaj kanał**. Kanałów może być do 20, każdy z własnym progiem ważności, domenami, regułami i językiem.
 

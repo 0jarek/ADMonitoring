@@ -327,7 +327,18 @@ GPO dla użytkowników panelu: w Edge i Chrome `AuthServerAllowlist` = `<SERWER>
 ### 5.9 Synchronizacja katalogu w panelu (opcjonalnie)
 **Administracja > Katalog AD**, jako członek `ADMonitoring-Admins`. Dla każdej domeny podaj kontroler, sposób połączenia i sposób logowania, a potem zapisz. Agent pobiera ustawienia przy każdym przebiegu. Gdy synchronizacja jest wyłączona, co 5 minut sprawdza, czy ktoś ją włączył. Kolumna „Ostatnio” pokazuje ostatnią synchronizację każdej domeny.
 
-### 5.10 Powiadomienia (opcjonalnie)
+### 5.10 Treść GPO (opcjonalnie)
+Bez tego kroku widać, kto i kiedy zmienił zasadę, ale nie widać, co. Zdarzenia AD nie obejmują plików SYSVOL.
+
+1. Zaktualizuj najpierw serwer i agenta: starszy agent pomija te zdarzenia.
+2. Na `<WEC>` załóż **osobną** subskrypcję dla kontrolerów z zapytaniem `<Select Path="ADMonitoring-GPO">*</Select>` i dziennikiem docelowym Forwarded Events. W tej samej subskrypcji co Security brak dziennika na jednym kontrolerze utrudniłby diagnozę.
+3. Na każdym kontrolerze domeny, jako administrator domeny:
+```powershell
+.\gpo-tresc.ps1 -Install        # -Uninstall usuwa
+```
+Skrypt zakłada dziennik `ADMonitoring-GPO` i zadanie, które co 5 minut działa jako SYSTEM. Pracuje tylko kontroler z rolą PDC, a pozostałe czekają na przejęcie roli. Skrypt czyta SYSVOL i AD, niczego nie zmienia i nie otwiera żadnego połączenia. Pierwszy przebieg zapisuje wszystkie zasady jako punkt odniesienia; zmiana pojawia się w panelu po 5-10 minutach, bo skrypt czeka, aż pliki przestaną się zmieniać.
+
+### 5.11 Powiadomienia (opcjonalnie)
 **Administracja > Powiadomienia**, jako członek `ADMonitoring-Admins`; opis w [instrukcji](instrukcja.md#powiadomienia). Odnośniki w wiadomościach prowadzą pod `https://<nazwa komputera>`. Jeśli panel ma inny adres, dopisz go do `server.json` jako `"Panel": { "PublicUrl": "https://<adres>" }` i uruchom usługę panelu ponownie.
 
 ## 6. Sprawdzenie
@@ -349,6 +360,7 @@ Usługi piszą do dziennika Application, źródła `ADMonitoringAgent`, `ADMonit
 | Usługi działają, API odpowiada 503 | baza nie działa albo `ADMonitoringMaintenance` nie założył jeszcze schematu |
 | Kolejka agenta rośnie | port 8443 (reguła wpuszcza tylko adres z `-AgentIp`), certyfikat agenta, `AllowedAgents` unieważniony certyfikat albo brak dostępu do CRL z `<SERWER>` lub `<WEC>` |
 | Synchronizacja domeny stoi | dziennik agenta podaje domenę, połączenie i sposób logowania. LDAPS/StartTLS: kontroler nie ma certyfikatu albo `<WEC>` mu nie ufa. Certyfikat: CA nie jest w NTAuth tego lasu albo numer seryjny w koncie się nie zgadza. Hasło: zmienione w AD albo wymieniono certyfikat `<WEC>` (wpisz hasło ponownie). Konto usługi: brak zaufania do `<DOMENA_WEC>` |
+| Przy GPO „treści jeszcze nie ma” | na kontrolerze PDC: `Get-WinEvent ADMonitoring-GPO` (event 9101 to treść, 9109 to błąd) i wynik zadania `ADMonitoring-GPO`; na `<WEC>`: subskrypcja tego dziennika. Gdy skrypt działał przed aktualizacją agenta, usuń na PDC `C:\ProgramData\ADMonitoring\gpo-stan.json`, a następny przebieg wyśle wszystko od nowa |
 | Powiadomienia czekają | **Administracja > Powiadomienia** pokazuje ostatni błąd kanału; **Wyślij próbę** sprawdza go od razu. Najczęściej zapora między `<SERWER>` a odbiorcą albo certyfikat odbiorcy, któremu `<SERWER>` nie ufa |
 | SSO odpowiada „wymaga Kerberosa” | wejście po adresie IP albo skróconej nazwie, brak SPN, brak `AuthServerAllowlist` |
 | Logowanie działa, ale „brak dostępu” | konto nie jest w `ADMonitoring` ani `ADMonitoring-Admins` |

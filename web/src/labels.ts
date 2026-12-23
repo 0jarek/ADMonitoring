@@ -32,12 +32,12 @@ export const actionsByCategory: Record<string, string[]> = {
   logon: ['logon', 'logon_failed', 'logon_explicit_credentials', 'kerberos_tgt', 'kerberos_service_ticket', 'kerberos_preauth_failed', 'ntlm_validation', 'session_reconnected', 'session_disconnected'],
   account: ['user_created', 'user_enabled', 'password_changed', 'password_reset', 'user_disabled', 'user_deleted', 'user_changed', 'user_locked', 'user_unlocked', 'sid_history_added', 'sid_history_failed', 'admin_acl_set', 'account_renamed', 'dsrm_password_set'],
   group: ['group_created', 'member_added', 'member_removed', 'group_deleted', 'group_changed', 'group_type_changed'], computer: ['computer_created', 'computer_changed', 'computer_deleted'],
-  gpo: ['object_modified', 'object_created', 'object_deleted', 'object_moved'], permission: ['object_modified'], directory: ['object_modified', 'object_created', 'object_undeleted', 'object_moved', 'object_deleted'],
+  gpo: ['object_modified', 'object_created', 'object_deleted', 'object_moved', 'gpo_content'], permission: ['object_modified'], directory: ['object_modified', 'object_created', 'object_undeleted', 'object_moved', 'object_deleted'],
   policy: ['trust_created', 'trust_removed', 'trust_changed', 'kerberos_policy_changed', 'domain_policy_changed', 'audit_policy_changed', 'user_right_assigned', 'user_right_removed', 'system_access_granted', 'system_access_removed'],
   system: ['security_log_cleared', 'log_cleared', 'service_installed', 'task_created', 'task_deleted', 'task_enabled', 'task_disabled', 'task_changed'],
 };
 
-const gpoActions: Record<string, string> = pick({ object_modified: 'Zmiana GPO', object_created: 'Utworzenie GPO', object_deleted: 'Usunięcie GPO', object_moved: 'Przeniesienie GPO' }, { object_modified: 'GPO changed', object_created: 'GPO created', object_deleted: 'GPO deleted', object_moved: 'GPO moved' });
+const gpoActions: Record<string, string> = pick({ object_modified: 'Zmiana GPO', object_created: 'Utworzenie GPO', object_deleted: 'Usunięcie GPO', object_moved: 'Przeniesienie GPO', gpo_content: 'Zapis treści GPO' }, { object_modified: 'GPO changed', object_created: 'GPO created', object_deleted: 'GPO deleted', object_moved: 'GPO moved', gpo_content: 'GPO content recorded' });
 /** Nazwa zdarzenia; dla zmian obiektów zależy od tego, czym jest obiekt. */
 export function actionName(e: { action: string; category: string; attribute?: string | null }) {
   if (e.category === 'permission') return tr('Zmiana uprawnień', 'Permissions changed');

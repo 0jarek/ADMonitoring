@@ -42,6 +42,7 @@ public static class EventCatalog
             (4700, "task_enabled"), (4701, "task_disabled"), (4702, "task_changed"));
         m.Add(("System", 104), new(Categories.System, "log_cleared"));
         m.Add(("System", 7045), new(Categories.System, "service_installed"));
+        m.Add(("ADMonitoring-GPO", 9101), new(Categories.Gpo, "gpo_content"));       // deploy/gpo-tresc.ps1
         return m;
     }
 }

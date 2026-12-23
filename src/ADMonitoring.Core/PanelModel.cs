@@ -156,6 +156,8 @@ public interface IPanelStore
     Task<IReadOnlyList<NameUse>> NamesOfSidAsync(string sid, IReadOnlyCollection<string> domains, CancellationToken ct);
     /// <summary>Eventy zapisane po podanym numerze, dla reguł alertów.</summary>
     Task<IReadOnlyList<EventFull>> NewEventsAsync(long afterId, int limit, CancellationToken ct);
+    /// <summary>Części treści jednego GPO (event 9101) z danymi, bez XML, od najnowszej.</summary>
+    Task<IReadOnlyList<EventFull>> GpoContentAsync(string domain, string dn, DateTime to, int limit, CancellationToken ct);
     Task<long> MaxEventIdAsync(CancellationToken ct);
 
     Task<IReadOnlyList<DirectoryRow>> DirectoryAsync(DirectoryQuery q, CancellationToken ct);

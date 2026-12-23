@@ -69,6 +69,23 @@ public static class DirectoryApi
             }));
         });
 
+        // co zmieniło się w ustawieniach GPO i kto w tym czasie podniósł jego wersję
+        g.MapGet("/gpos/{domain}/{id}/content", async (string domain, string id, HttpContext http, IPanelStore store, NameResolver names, CancellationToken ct) =>
+        {
+            if (!http.Access().Can(domain, 1)) return Results.StatusCode(403); if (!Guid.TryParse(id, out var guid)) return Results.BadRequest();
+            domain = domain.ToLowerInvariant(); var gpo = guid.ToString("B").ToUpperInvariant();
+            var dcs = await DomainControllers.NamesAsync(store, await store.DomainsAsync(ct), ct);
+            var all = GpoContent.Snapshots((await store.GpoContentAsync(domain, GpoHistory.Dn(domain, gpo), DateTime.UtcNow.AddMinutes(10), 300, ct)).Where(e => GpoHistory.Trusted(e, dcs)));
+            if (all.Count == 0) return Results.Ok(new { Last = (DateTime?)null, Settings = Array.Empty<object>(), Changes = Array.Empty<object>() });
+            var changes = GpoContent.Changes(all).Take(30).ToList(); var who = await GpoHistory.WhoAsync(store, domain, gpo, changes, ct);
+            var last = GpoContent.Settings(all[^1]); var text = await GpoHistory.SidNamesAsync(names, changes.SelectMany(c => c.Diffs).SelectMany(d => new[] { d.Before, d.After, d.Name }).Concat(last.SelectMany(s => new[] { s.Value, s.Name })), ct);
+            return Results.Ok(new
+            {
+                Last = (DateTime?)all[^1].Time, Settings = last.Take(3000).Select(s => s with { Name = text(s.Name)!, Value = text(s.Value)! }),
+                Changes = changes.Select(c => new { c.Id, c.Time, c.Since, c.Reason, c.Bypass, Who = who[c.Id], Total = c.Diffs.Count, Diffs = c.Diffs.Take(500).Select(d => d with { Name = text(d.Name)!, Before = text(d.Before), After = text(d.After) }) }),
+            });
+        });
+
         // wyszukiwarka u góry strony: nazwy, SID-y i DN-y z katalogu
         g.MapGet("/find", async (string q, HttpContext http, IPanelStore store, CancellationToken ct) =>
             q.Trim().Length < 2 ? Results.Ok(Array.Empty<object>()) : Results.Ok(await store.DirectoryAsync(new() { Domains = http.Access().Domains(1), Text = q, IncludeDeleted = true, Limit = 12 }, ct)));

@@ -64,6 +64,9 @@ public sealed class AlertEngine(IPanelStore store, NameResolver names, ILogger<A
                 foreach (var h in SingleEventRules.Check(e, dcs, id => gpos.GetValueOrDefault(id)?.Name).Where(h => cfg[h.Rule].Enabled))
                     await Raise(h.Rule, h.Key, e.Domain, h.Title, h.Details, h.SubjectSid, h.SubjectName, e.Time, e.Time, 1, h.Query, now, ct);
             });
+        if (cfg["gpo_sensitive"].Enabled || cfg["gpo_bypass"].Enabled)
+            foreach (var e in fresh.Where(e => e.EventId == GpoContent.EventId && e.CorrelationId is not null && GpoHistory.Trusted(e, dcs)).DistinctBy(e => e.CorrelationId))
+                await Unit($"treść GPO, event {e.Id}", () => Gpo(e, dcs, cfg, now, ct));
         if (cfg["dangerous_acl"].Enabled) await Acl(fresh, domains, Unit, now, ct);
         if (fresh.Count > 0) await Thresholds(fresh, cfg, Unit, now, ct);
         if (fresh.Count > 0 && custom.Count > 0) await Unit("reguły własne", () => Custom(custom, fresh, dcs, Unit, now, ct));
@@ -110,6 +113,22 @@ public sealed class AlertEngine(IPanelStore store, NameResolver names, ILogger<A
                 new($"{e.ObjectDn}. {List(false)}. Wykonał: {e.ActorDomain}\\{e.ActorName}.", $"{e.ObjectDn}. {List(true)}. By {e.ActorDomain}\\{e.ActorName}."),
                 bad[0].Trustee, trustees.GetValueOrDefault(bad[0].Trustee), e.Time, e.Time, 1, new() { ["correlationId"] = e.CorrelationId! }, now, ct);
         }
+    }
+
+    /// <summary>Części jednej treści mogą przyjść w dwóch przebiegach; alarm powstaje przy tej, która ją domyka.</summary>
+    private async Task Gpo(EventFull e, HashSet<string> dcs, Dictionary<string, RuleConfig> cfg, DateTime now, CancellationToken ct)
+    {
+        if (NameResolver.GpoId(e.ObjectDn) is not { } id) return;
+        var all = GpoContent.Snapshots((await store.GpoContentAsync(e.Domain, e.ObjectDn!, e.Time.AddMinutes(5), 200, ct)).Where(x => GpoHistory.Trusted(x, dcs)));
+        if (GpoContent.Changes(all).FirstOrDefault(c => c.Id == e.CorrelationId) is not { } c) return;
+        var diffs = c.Diffs.Where(d => c.Bypass || d.Sensitive).ToList(); var name = all.First(s => s.Id == c.Id).Name; var rule = c.Bypass && cfg["gpo_bypass"].Enabled ? "gpo_bypass" : "gpo_sensitive";
+        if (diffs.Count == 0 || !cfg[rule].Enabled || c.Reason == "deleted") return;
+        var who = (await GpoHistory.WhoAsync(store, e.Domain, id, [c], ct))[c.Id]; var by = string.Join(", ", who.Select(w => string.IsNullOrEmpty(w.Domain) ? w.Name : $"{w.Domain}\\{w.Name}"));
+        var text = await GpoHistory.SidNamesAsync(names, diffs.Take(5).SelectMany(d => new[] { d.Name, d.Before, d.After }), ct);
+        string One(GpoDiff d) => $"{text(d.Name)}: {(d.Before is null ? "" : text(d.Before)!.Clip(150) + " → ")}{(d.After is null ? "∅" : text(d.After)!.Clip(150))}"; var list = string.Join("; ", diffs.Take(5).Select(One)) + (diffs.Count > 5 ? "; …" : "");
+        await Raise(rule, $"{e.Domain}|{c.Id}", e.Domain, rule == "gpo_bypass" ? new($"Pliki GPO {name} zmienione poza edytorem", $"GPO {name} files changed outside the editor") : new($"GPO {name}: groźna zmiana ustawień", $"GPO {name}: sensitive settings change"),
+            new($"{list}. {(by.Length > 0 ? "Wersję GPO podnosił: " + by : "Nie ma zdarzenia AD, które wskazuje wykonawcę")}.", $"{list}. {(by.Length > 0 ? "GPO version raised by: " + by : "No AD event points to the actor")}."),
+            who.FirstOrDefault()?.Sid, who.FirstOrDefault()?.Name, c.Time, c.Time, 1, new() { ["category"] = "gpo", ["text"] = id, ["domain"] = e.Domain }, now, ct);
     }
 
     private static readonly int[] FailIds = [4625, 4771, 4776, 4768];

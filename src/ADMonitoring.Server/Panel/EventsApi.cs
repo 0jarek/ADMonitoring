@@ -119,7 +119,7 @@ public static class EventsApi
             var sids = related.Append(e).SelectMany(x => new[] { x.ActorSid, x.TargetSid, x.MemberSid }).Concat(acl.Select(x => x.Trustee));
             return Results.Ok(new
             {
-                Event = e with { Xml = raw ? e.Xml : "", Data = e.Data }, CanSeeRaw = raw, Message = Message(e.Xml), Related = related.Where(x => x.Id != e.Id), Changes = changes, Acl = acl,
+                Event = e with { Xml = raw ? e.Xml : "", Data = e.EventId == GpoContent.EventId ? GpoContent.StripData(e.Data) : e.Data }, CanSeeRaw = raw, Message = Message(e.Xml), Related = related.Where(x => x.Id != e.Id), Changes = changes, Acl = acl,
                 Origin = (await Origins([e], store, ct)).FirstOrDefault(), Names = await names.ForSidsAsync(sids, ct),
                 Gpos = await names.ForGposAsync(related.Append(e).SelectMany(x => new[] { x.ObjectDn, x.AttributeValue }), ct),
             });
@@ -130,7 +130,7 @@ public static class EventsApi
         {
             var a = http.Access();
             if (await store.EventAsync(id, time, a.Domains(1), ct) is not { } e) return Results.NotFound();
-            var (xml, message) = (await Anonymizer.CreateAsync(store, ct)).Anonymize(e.Xml, Message(e.Xml));
+            var (xml, message) = (await Anonymizer.CreateAsync(store, ct)).Anonymize(e.EventId == GpoContent.EventId ? GpoContent.StripXml(e.Xml, true) : e.Xml, e.EventId == GpoContent.EventId ? null : Message(e.Xml));
             return Results.Ok(new { Xml = a.Can(e.Domain, 2) ? xml : null, Message = message });
         });
 
