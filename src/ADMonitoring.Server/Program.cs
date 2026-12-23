@@ -37,6 +37,7 @@ async Task RunIngest()
     var b = Web("ADMonitoringIngest"); var o = b.Configuration.GetSection("Ingest").Get<IngestOptions>() ?? new();
     if (o.CaThumbprint.Length == 0 || o.AllowedAgents.Length == 0) throw new InvalidOperationException("Ustaw Ingest:CaThumbprint i Ingest:AllowedAgents.");
     b.Services.AddSingleton(StorageSetup.Ingest(b.Configuration));
+    if (StorageSetup.FileIngest(b.Configuration) is { } files) b.Services.AddSingleton(files);
     b.Services.AddSingleton<Enricher>().AddHostedService(s => s.GetRequiredService<Enricher>());
     b.Services.AddRequestDecompression();
     b.Services.AddGate((s, ct) => s.GetRequiredService<IIngestStore>().IsReadyAsync(ct));
@@ -64,6 +65,7 @@ async Task RunMaintenance()
     var store = StorageSetup.Maintenance(b.Configuration);
     b.Services.AddSingleton(store); b.Services.AddSingleton<MaintenanceRunner>();
     b.Services.AddSingleton(o); b.Services.AddHostedService<MaintenanceWorker>();
+    if (StorageSetup.FileMaintenance(b.Configuration) is { } files) b.Services.AddSingleton(files).AddHostedService<FileMaintenanceWorker>();
     await b.Build().RunAsync();
 }
 
@@ -77,7 +79,7 @@ async Task<int> RunPurge()
         var x = PurgeCommand.Options(args[2..]); var user = x.GetValueOrDefault("--user");
         var conf = new ConfigurationBuilder().SetBasePath(AppContext.BaseDirectory).AddJsonFile("appsettings.json").AddJsonFile("appsettings.Production.json", true).AddEnvironmentVariables().Build();
         var pg = StorageSetup.IsPostgres(conf);
-        var store = StorageSetup.Purge(conf, user, pg || user is not null ? PurgeCommand.ReadPassword($"Hasło konta {(pg ? "admon_purge" : user)}: ") : null);
+        var store = StorageSetup.Purge(conf, user, pg || user is not null ? PurgeCommand.ReadPassword($"Hasło konta {(pg ? "admon_purge" : user)}: ") : null, x.ContainsKey("--files"));
         var who = $"{Environment.UserDomainName}\\{Environment.UserName}";
         void WindowsLog(string m) { if (OperatingSystem.IsWindows()) System.Diagnostics.EventLog.WriteEntry("ADMonitoringMaintenance", m, System.Diagnostics.EventLogEntryType.Warning, 1000); }
         return await new PurgeCommand(store, Console.Out, q => { Console.Write(q); return Console.ReadLine(); }, WindowsLog, who).RunAsync(verb, x, DateTime.UtcNow, default);
@@ -91,6 +93,7 @@ async Task RunPanel()
     if (access.Domain.Length == 0) throw new InvalidOperationException("Ustaw Access:Domain.");
     b.Services.AddSingleton(access); b.Services.AddSingleton(StorageSetup.Panel(b.Configuration)); b.Services.AddSingleton(new AdLookup(access));
     b.Services.AddSingleton<MonitoredDomains>(); b.Services.AddSingleton<AccessService>(); b.Services.AddHttpContextAccessor(); b.Services.AddSingleton<NameResolver>(); b.Services.AddHostedService<AlertEngine>();
+    var files = new FileFeature(StorageSetup.FilePanel(b.Configuration)); b.Services.AddSingleton(files); if (files.Store is not null) b.Services.AddHostedService<FileAlertEngine>();
     b.Services.AddSingleton(new NotifySender((string.IsNullOrEmpty(o.PublicUrl) ? $"https://{(string.IsNullOrEmpty(o.CertificateName) ? Certificates.MachineName() : o.CertificateName)}{(o.Port == 443 ? "" : ":" + o.Port)}" : o.PublicUrl).TrimEnd('/')));
     b.Services.AddSingleton<NotifyChannels>().AddSingleton<NotifyWorker>().AddHostedService(s => s.GetRequiredService<NotifyWorker>());
     b.Services.AddSingleton<ReportBuilder>().AddHostedService<ReportWorker>();

@@ -32,12 +32,12 @@ public static class PanelSetup
     public static void MapPanelApi(this WebApplication app)
     {
         var g = app.MapGroup("/api").RequireAuthorization();
-        g.MapGet("/me", async (HttpContext http, IPanelStore store, MonitoredDomains domains, CancellationToken ct) =>
+        g.MapGet("/me", async (HttpContext http, IPanelStore store, MonitoredDomains domains, FileFeature files, CancellationToken ct) =>
         {
             var a = http.Access();
-            return Results.Ok(new { a.Sid, a.Name, a.DisplayName, a.IsAdmin, a.IsRootAdmin, Levels = a.Levels.Where(l => l.Value > 0).ToDictionary(), Version = typeof(PanelSetup).Assembly.GetName().Version?.ToString(3) });
+            return Results.Ok(new { a.Sid, a.Name, a.DisplayName, a.IsAdmin, a.IsRootAdmin, Files = files.Store is not null, Levels = a.Levels.Where(l => l.Value > 0).ToDictionary(), Version = typeof(PanelSetup).Assembly.GetName().Version?.ToString(3) });
         });
-        g.MapEvents(); g.MapDirectory(); g.MapPki(); g.MapAlerts(); g.MapSearches(); g.MapReports(); g.MapAdmin();
+        g.MapEvents(); g.MapFiles(); g.MapDirectory(); g.MapPki(); g.MapAlerts(); g.MapSearches(); g.MapReports(); g.MapAdmin();
     }
 }
 

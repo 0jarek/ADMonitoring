@@ -4,13 +4,17 @@ using Microsoft.Extensions.Options;
 
 if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Agent działa tylko na Windows (WEC).");
 
-var b = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { Args = args, ContentRootPath = AppContext.BaseDirectory });
-b.Services.AddWindowsService(x => x.ServiceName = "ADMonitoringAgent");
-b.Services.Configure<Microsoft.Extensions.Logging.EventLog.EventLogSettings>(x => x.SourceName = "ADMonitoringAgent");
+// jeden program, dwie usługi: AD i systemy (bez argumentu) oraz pliki („files”). Osobne procesy, więc ruch z serwerów plików nie wstrzyma zdarzeń z AD.
+var files = args.FirstOrDefault() == "files"; var service = files ? "ADMonitoringFiles" : "ADMonitoringAgent";
+if (files) System.Diagnostics.Process.GetCurrentProcess().PriorityClass = System.Diagnostics.ProcessPriorityClass.BelowNormal;
+var b = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { Args = files ? args[1..] : args, ContentRootPath = AppContext.BaseDirectory });
+b.Services.AddWindowsService(x => x.ServiceName = service);
+b.Services.Configure<Microsoft.Extensions.Logging.EventLog.EventLogSettings>(x => x.SourceName = service);
+if (files) b.Services.Configure<AgentOptions>(o => o.UseFiles());
 b.Services.Configure<AgentOptions>(b.Configuration.GetSection("Agent"));
 b.Services.AddSingleton<IEventLogSource, WindowsEventLogSource>();
 b.Services.AddSingleton(s => { var o = s.GetRequiredService<IOptions<AgentOptions>>().Value; return new Spool(o.DataDir, o.MaxQueueMB * 1024 * 1024); });
-b.Services.AddSingleton<Collector>();
+if (files) b.Services.AddSingleton<Collector, ADMonitoring.Agent.Files.FileCollector>(); else b.Services.AddSingleton<Collector>();
 b.Services.AddSingleton(s =>
 {
     var o = s.GetRequiredService<IOptions<AgentOptions>>().Value;
@@ -24,5 +28,5 @@ b.Services.AddSingleton(s =>
 });
 b.Services.AddHostedService<CollectWorker>();
 b.Services.AddHostedService<SendWorker>();
-b.Services.AddHostedService<DirectorySync>();
+if (!files) b.Services.AddHostedService<DirectorySync>();
 b.Build().Run();

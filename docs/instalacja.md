@@ -380,6 +380,40 @@ Na stronie **Certyfikaty** przy urzędzie pojawi się „Ostatnie zdarzenie”. 
 ### 5.12 Powiadomienia (opcjonalnie)
 **Administracja > Powiadomienia**, jako członek `ADMonitoring-Admins`; opis w [instrukcji](instrukcja.md#powiadomienia). Odnośniki w wiadomościach prowadzą pod `https://<nazwa komputera>`. Jeśli panel ma inny adres, dopisz go do `server.json` jako `"Panel": { "PublicUrl": "https://<adres>" }` i uruchom usługę panelu ponownie.
 
+### 5.13 Serwery plików (opcjonalnie)
+Kto utworzył, zmienił, usunął lub odczytał plik na serwerach Windows. **Na serwerach plików nic nie instalujemy**: wystarczają audyt Windows i WEF. Operacje mają osobny dziennik i usługę na `<WEC>` oraz osobną bazę, więc nie spowalniają zbierania z AD.
+
+1. **Serwer i agent** w tej samej wersji co skrypty ([aktualizacja](#7-aktualizacja)).
+2. **Baza**, na `<SERWER>`. Nowa instalacja PostgreSQL już ją ma, ale do `server.json` trzeba dopisać `Storage:FilesConnectionString`: to samo połączenie co `ConnectionString`, z `Database=admonitoring_files`. W istniejącej instalacji oba kroki robi skrypt; baza i usługi stoją około minuty:
+```powershell
+.\baza-plikow.ps1
+```
+   Na SQL Serverze uruchom ponownie `sqlserver-bazy.sql`, dopisz ustawienie i uruchom ponownie trzy usługi serwera.
+
+3. **Audyt**, raz, na kontrolerze domeny. `-Ou` to jednostka z serwerami plików, bez kontrolerów. Dziennik Security na tych serwerach urośnie do 1 GB (`-LogMB`):
+```powershell
+.\pliki-gpo.ps1 -Ou 'OU=Serwery plikow,DC=firma,DC=pl'
+```
+4. **Foldery**, na serwerze plików jako jego administrator. Obejmij foldery z danymi, nie całe dyski. Odczyty włączaj tylko tam, gdzie są potrzebne:
+```powershell
+.\pliki-sacl.ps1 -Path 'D:\Dane'                  # utworzenie, zmiana, usunięcie, uprawnienia
+.\pliki-sacl.ps1 -Path 'D:\Dane\Kadry' -Read      # dodatkowo odczyty
+```
+   `-Show` pokazuje, `-Remove` zdejmuje. Uprawnienia użytkowników się nie zmieniają. Na dużym drzewie Windows przepisuje wpisy na każdym pliku, więc zrób to poza godzinami pracy.
+
+5. **WEF**: serwer plików podłącz do `<WEC>` tak jak kontrolery (adres WEC w GPO, `NETWORK SERVICE` w Event Log Readers). Na `<WEC>`:
+```powershell
+.\pliki-wec.ps1 -Group '<NB>\Serwery-Plikow'                                 # Kerberos
+.\pliki-wec.ps1 -Subjects 'FS01.firma.pl,FS02.firma.pl' -CaThumb <odcisk CA>  # HTTPS, bez zaufania
+.\install-agent-pliki.ps1 -Zip agent.zip -Settings agent.json -Account '<NB_WEC>\gmsa-admagent$'
+```
+   Dziennik i jego archiwa z 7 dni leżą w `D:\WEC-Pliki`. Jeśli serwery plików wysyłają już cały dziennik Security do Forwarded Events inną subskrypcją, wyklucz je z niej: inaczej te same zdarzenia obciążą też zbieranie z AD.
+
+6. **Sprawdzenie**: załóż i usuń plik w objętym folderze. Do minuty powinien być na stronie **Pliki**, a w **Zbieraniu danych** pojawi się karta „Serwery plików”.
+7. Wskaż ważne foldery: **Pliki > Foldery pod nadzorem** ([instrukcja](instrukcja.md#pliki)).
+
+Kopia zapasowa i antywirus czytają wszystko. Ich odczyty pomija ustawienie w `D:\ADMonitoring\agent-pliki\appsettings.Production.json`: `"Agent": { "Files": { "IgnoreReadsBy": [ "FIRMA\\svc-backup" ] } }`; zmiany tych kont zapisujemy zawsze. `IgnorePaths` pomija całe foldery.
+
 ## 6. Sprawdzenie
 1. Panel otwiera się pod `https://<SERWER>`, a „Zaloguj kontem Windows” wpuszcza członka grupy.
 2. **Zbieranie danych**: agent „działa”, kolejka 0, brakujących 0.
@@ -391,10 +425,12 @@ Na stronie **Certyfikaty** przy urzędzie pojawi się „Ostatnie zdarzenie”. 
 
 **Z 1.5 do 1.6:** dane po okresie retencji nie usuwają się już same, a w panelu nie ma wniosków o usunięcie. Żeby móc usuwać, uruchom raz [`haslo-czyszczenia.ps1`](#hasło-do-usuwania-danych). Wpis `FourEyes` w ustawieniach nic już nie robi, można go skasować.
 
+**Do 1.11:** audyt plików jest wyłączony, dopóki nie przejdziesz kroku [5.13](#513-serwery-plików-opcjonalnie). Później przy każdej aktualizacji uruchom też `install-agent-pliki.ps1`.
+
 **Do 1.10:** po pierwszej synchronizacji katalogu mogą pojawić się alerty **Niebezpieczny szablon certyfikatu** dla szablonów, które istnieją od dawna. Każdy pojawia się raz.
 
 ## 8. Gdy coś nie działa
-Usługi piszą do dziennika Application, źródła `ADMonitoringAgent`, `ADMonitoringIngest`, `ADMonitoringPanel`, `ADMonitoringMaintenance`.
+Usługi piszą do dziennika Application, źródła `ADMonitoringAgent`, `ADMonitoringFiles`, `ADMonitoringIngest`, `ADMonitoringPanel`, `ADMonitoringMaintenance`.
 
 | Objaw | Przyczyna |
 |---|---|
@@ -402,6 +438,7 @@ Usługi piszą do dziennika Application, źródła `ADMonitoringAgent`, `ADMonit
 | Kolejka agenta rośnie | port 8443 (reguła wpuszcza tylko adres z `-AgentIp`), certyfikat agenta, `AllowedAgents` unieważniony certyfikat albo brak dostępu do CRL z `<SERWER>` lub `<WEC>` |
 | Synchronizacja domeny stoi | dziennik agenta podaje domenę, połączenie i sposób logowania. LDAPS/StartTLS: kontroler nie ma certyfikatu albo `<WEC>` mu nie ufa. Certyfikat: CA nie jest w NTAuth tego lasu albo numer seryjny w koncie się nie zgadza. Hasło: zmienione w AD albo wymieniono certyfikat `<WEC>` (wpisz hasło ponownie). Konto usługi: brak zaufania do `<DOMENA_WEC>` |
 | Przy GPO „treści jeszcze nie ma” | na kontrolerze PDC: `Get-WinEvent ADMonitoring-GPO` (event 9101 to treść, 9109 to błąd) i wynik zadania `ADMonitoring-GPO`; na `<WEC>`: subskrypcja tego dziennika. Gdy skrypt działał przed aktualizacją agenta, usuń na PDC `C:\ProgramData\ADMonitoring\gpo-stan.json`, a następny przebieg wyśle wszystko od nowa |
+| Strona **Pliki** pusta | na serwerze plików: `auditpol /get /category:"Object Access"` (audyt z GPO działa?) i `pliki-sacl.ps1 -Path ... -Show`; na `<WEC>`: `wecutil gr ADMonitoring-Pliki`, dziennik `ADMonitoring-Files/Operational` i usługa `ADMonitoringFiles` |
 | Powiadomienia czekają | **Administracja > Powiadomienia** pokazuje ostatni błąd kanału; **Wyślij próbę** sprawdza go od razu. Najczęściej zapora między `<SERWER>` a odbiorcą albo certyfikat odbiorcy, któremu `<SERWER>` nie ufa |
 | SSO odpowiada „wymaga Kerberosa” | wejście po adresie IP albo skróconej nazwie, brak SPN, brak `AuthServerAllowlist` |
 | Logowanie działa, ale „brak dostępu” | konto nie jest w `ADMonitoring` ani `ADMonitoring-Admins` |

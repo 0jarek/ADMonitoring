@@ -27,7 +27,7 @@ try {
         Start-Process "$bin\pg_ctl.exe" -ArgumentList "start -w -D `"$Data`" -l `"$Data\init.log`" -o `"-p 55432 -c listen_addresses=127.0.0.1`"" -WindowStyle Hidden
         # bez -Wait: Start-Process czekałby też na sam serwer bazy
         for ($i = 0; $i -lt 60; $i++) { & "$bin\pg_isready.exe" -q -h 127.0.0.1 -p 55432; if ($LASTEXITCODE -eq 0) { break }; Start-Sleep 1 }
-        $q = "CREATE ROLE admon_owner LOGIN;CREATE ROLE admon_ingest LOGIN;CREATE ROLE admon_panel LOGIN;CREATE ROLE dbadmin NOLOGIN SUPERUSER;CREATE DATABASE admonitoring OWNER admon_owner;CREATE DATABASE admonitoring_archive OWNER admon_owner;REVOKE ALL ON DATABASE admonitoring, admonitoring_archive FROM PUBLIC;GRANT CONNECT ON DATABASE admonitoring, admonitoring_archive TO admon_panel;GRANT CONNECT, TEMP ON DATABASE admonitoring TO admon_ingest" + $(if ($DbAdmin) { ";ALTER ROLE dbadmin LOGIN" })
+        $q = "CREATE ROLE admon_owner LOGIN;CREATE ROLE admon_ingest LOGIN;CREATE ROLE admon_panel LOGIN;CREATE ROLE dbadmin NOLOGIN SUPERUSER;CREATE DATABASE admonitoring OWNER admon_owner;CREATE DATABASE admonitoring_archive OWNER admon_owner;CREATE DATABASE admonitoring_files OWNER admon_owner;REVOKE ALL ON DATABASE admonitoring, admonitoring_archive, admonitoring_files FROM PUBLIC;GRANT CONNECT ON DATABASE admonitoring, admonitoring_archive, admonitoring_files TO admon_panel;GRANT CONNECT, TEMP ON DATABASE admonitoring, admonitoring_files TO admon_ingest" + $(if ($DbAdmin) { ";ALTER ROLE dbadmin LOGIN" })
         foreach ($s in $q -split ';') { Run "$bin\psql.exe" @('-X', '-h', '127.0.0.1', '-p', '55432', '-U', 'postgres', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1', '-c', "`"$s`"".Trim('"')) | Out-Null }
         Run "$bin\pg_ctl.exe" @('stop', '-w', '-D', $Data) | Out-Null
         'baza utworzona'
@@ -40,11 +40,11 @@ try {
     if (-not (Select-String -Path "$Data\postgresql.conf" -Pattern 'admonitoring.conf' -Quiet)) { Add-Content "$Data\postgresql.conf" "`ninclude 'admonitoring.conf'" -Encoding ASCII }
     # tylko z tego komputera i tylko wskazane konta domenowe
     $hba = ''; $ident = ''
-    foreach ($r in @(@('admon_ingest', $IngestAccount, 'admonitoring'), @('admon_panel', $PanelAccount, 'admonitoring,admonitoring_archive'), @('admon_owner', $OwnerAccount, 'admonitoring,admonitoring_archive'))) {
+    foreach ($r in @(@('admon_ingest', $IngestAccount, 'admonitoring,admonitoring_files'), @('admon_panel', $PanelAccount, 'admonitoring,admonitoring_archive,admonitoring_files'), @('admon_owner', $OwnerAccount, 'admonitoring,admonitoring_archive,admonitoring_files'))) {
         $u = ($r[1] -split '\\')[1]; $hba += "host $($r[2]) $($r[0]) samehost sspi map=$($r[0]) include_realm=1`n"; $ident += "$($r[0]) `"$u@$nb`" $($r[0])`n$($r[0]) `"$u@$realm`" $($r[0])`n"
     }
     # polecenie purge: jedyne logowanie hasłem; rola powstaje dopiero w haslo-czyszczenia.ps1
-    $hba += "host admonitoring,admonitoring_archive admon_purge samehost scram-sha-256`n"
+    $hba += "host admonitoring,admonitoring_archive,admonitoring_files admon_purge samehost scram-sha-256`n"
     if ($DbAdmin) { $x = $DbAdmin -split '\\'; $hba += "host all dbadmin samehost sspi map=dbadmin include_realm=1`n"; $ident += "dbadmin `"$($x[1])@$($x[0])`" dbadmin`n" }
     [IO.File]::WriteAllText("$Data\pg_hba.conf", $hba, $enc); [IO.File]::WriteAllText("$Data\pg_ident.conf", $ident, $enc)
     icacls $Dir /remove:g $me | Out-Null; icacls $Data /remove:g $me | Out-Null

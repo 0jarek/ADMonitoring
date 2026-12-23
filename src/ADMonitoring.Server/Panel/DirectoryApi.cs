@@ -109,7 +109,7 @@ public static class DirectoryApi
         return semi > 0 && end > semi && int.TryParse(link[(semi + 1)..end], out var o) ? o : 0;
     }
 
-    private static async Task<List<Membership>> Parents(IPanelStore store, DirectoryRow o, CancellationToken ct)
+    internal static async Task<List<Membership>> Parents(IPanelStore store, DirectoryRow o, CancellationToken ct)
     {
         var r = new List<Membership>(); var seen = new HashSet<string>(); var level = (await store.ParentsAsync([o], ct)).ToList();
         for (var depth = 0; level.Count > 0 && depth < 15; depth++)

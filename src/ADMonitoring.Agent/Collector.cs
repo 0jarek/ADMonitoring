@@ -4,31 +4,33 @@ using Microsoft.Extensions.Options;
 namespace ADMonitoring.Agent;
 
 /// <summary>Czyta dziennik WEC w kolejności numerów lokalnych, pilnuje ciągłości i odkłada eventy audytowe do kolejki.</summary>
-public sealed class Collector
+public class Collector
 {
     private readonly IEventLogSource _log;
-    private readonly Spool _spool;
+    protected readonly Spool Queue;
     private readonly AgentOptions _o;
     private readonly ILogger<Collector> _logger;
-    private readonly string _agent;
+    protected readonly string Agent;
     private readonly List<AuditEvent> _buffer = [];
     private AgentState _state;
-    private long _savedPosition;
+    /// <summary>Pozycja zapisana na dysku; od niej czytanie ruszy po restarcie.</summary>
+    protected long SavedPosition;
 
     public Collector(IEventLogSource log, Spool spool, IOptions<AgentOptions> o, ILogger<Collector> logger)
     {
-        (_log, _spool, _o, _logger) = (log, spool, o.Value, logger);
-        _agent = Net.MachineName();
+        (_log, Queue, _o, _logger) = (log, spool, o.Value, logger);
+        Agent = Net.MachineName();
         _state = spool.LoadState();
-        _savedPosition = _state.Position;
+        SavedPosition = _state.Position;
     }
 
     public AgentState State => _state;
+    protected void Update(AgentState s) => _state = s;
 
     /// <summary>Jedno przejście do końca dziennika. Zwraca true, gdy od razu trzeba czytać dalej.</summary>
     public bool RunOnce(CancellationToken ct)
     {
-        if (_spool.IsFull) { _logger.LogWarning("Kolejka pełna, czytanie wstrzymane. Eventy czekają w dzienniku WEC."); return false; }
+        if (Queue.IsFull) { _logger.LogWarning("Kolejka pełna, czytanie wstrzymane. Eventy czekają w dzienniku WEC."); return false; }
         var advanced = false; var more = false;
         try
         {
@@ -44,7 +46,7 @@ public sealed class Collector
                     break;      // dziennik mógł się w tym czasie zmienić, otwieramy go od nowa
                 }
                 Process(e);
-                if (_state.Position % 50_000 == 0 && _spool.IsFull) break;
+                if (_state.Position % 50_000 == 0 && Queue.IsFull) break;
             }
             // odtworzony dziennik zwraca eventy, ale z niższymi numerami: liczy się brak nowych, a nie pusty odczyt
             if (!advanced && _log.NewestLiveId() is { } newest && newest < _state.Position)
@@ -73,7 +75,7 @@ public sealed class Collector
                 if (e.LocalId >= untilId) break;
                 if (e.LocalId != _state.Position + 1) Gap(e.LocalId, start == 0 && _state.Position == 0);
                 Process(e);
-                if (_state.Position % 50_000 == 0 && _spool.IsFull) return;
+                if (_state.Position % 50_000 == 0 && Queue.IsFull) return;
             }
         }
         if (_state.Position + 1 != untilId) Gap(untilId, start == 0 && _state.Position == 0);
@@ -87,7 +89,8 @@ public sealed class Collector
         _state = _state with { Position = nextId - 1, Missing = _state.Missing + (firstRun ? 0 : n) };
     }
 
-    private void Process(LogEntry e)
+    /// <summary>Jeden event. Pozycję przesuwa wywołujący, już po obróbce.</summary>
+    protected virtual void Handle(LogEntry e)
     {
         if (EventCatalog.Find(e.Channel, e.EventId) is not null)
         {
@@ -96,20 +99,30 @@ public sealed class Collector
             {
                 if (EventParser.Parse(xml, _o.Filter) is { } a) { _buffer.Add(a); _state = _state with { LastEventTime = a.Time }; }
             }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Event {Id} ({Channel}/{EventId}) nie dał się rozłożyć, oryginał jest w katalogu rejected.", e.LocalId, e.Channel, e.EventId);
-                _spool.RejectEvent(e.LocalId, xml);
-                _state = _state with { Rejected = _state.Rejected + 1 };
-            }
+            catch (Exception ex) { Unreadable(e, xml, ex); }
         }
-        _state = _state with { Position = e.LocalId };
-        if (_buffer.Count >= _o.BatchSize || _state.Position - _savedPosition >= 20_000) Flush();
     }
 
-    private void Flush()
+    protected void Unreadable(LogEntry e, string xml, Exception ex)
     {
-        if (_buffer.Count > 0) { _spool.Enqueue(new EventBatch(_agent, Guid.NewGuid(), _buffer)); _buffer.Clear(); }
-        if (_state.Position != _savedPosition) { _spool.SaveState(_state); _savedPosition = _state.Position; }
+        _logger.LogError(ex, "Event {Id} ({Channel}/{EventId}) nie dał się rozłożyć, oryginał jest w katalogu rejected.", e.LocalId, e.Channel, e.EventId);
+        Queue.RejectEvent(e.LocalId, xml);
+        _state = _state with { Rejected = _state.Rejected + 1 };
+    }
+
+    private void Process(LogEntry e)
+    {
+        Handle(e);
+        _state = _state with { Position = e.LocalId };
+        if (ShouldFlush()) Flush();
+    }
+
+    protected virtual bool ShouldFlush() => _buffer.Count >= _o.BatchSize || _state.Position - SavedPosition >= 20_000;
+
+    /// <summary>Odkłada gotowe dane do kolejki i dopiero potem zapisuje pozycję.</summary>
+    protected virtual void Flush()
+    {
+        if (_buffer.Count > 0) { Queue.Enqueue(new EventBatch(Agent, Guid.NewGuid(), _buffer)); _buffer.Clear(); }
+        if (_state.Position != SavedPosition) { Queue.SaveState(_state); SavedPosition = _state.Position; }
     }
 }

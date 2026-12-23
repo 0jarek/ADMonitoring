@@ -35,7 +35,16 @@ public sealed class Spool
 
     public void SaveState(AgentState s) => WriteAtomic(_state, JsonSerializer.SerializeToUtf8Bytes(s, Json.Options));
 
-    public void Enqueue(EventBatch batch) => WriteAtomic(Path.Combine(_queue, $"{++_seq:D12}.json.gz"), Json.Pack(batch));
+    public void Enqueue<T>(T batch) => WriteAtomic(Path.Combine(_queue, $"{++_seq:D12}.json.gz"), Json.Pack(batch));
+
+    /// <summary>Stan z dodatkową treścią (operacje w trakcie składania), zapisany jednym plikiem, żeby zawsze pasował do pozycji.</summary>
+    public (AgentState State, byte[]? Extra) LoadFull()
+    {
+        var p = _state + ".gz"; if (!File.Exists(p)) return (LoadState(), null);
+        var x = Json.Unpack<FullState>(File.ReadAllBytes(p))!; return (x.State, x.Extra);
+    }
+    public void SaveFull(AgentState s, byte[] extra) => WriteAtomic(_state + ".gz", Json.Pack(new FullState(s, extra)));
+    private sealed record FullState(AgentState State, byte[] Extra);
 
     public string? Oldest() => Files().Min(StringComparer.Ordinal);
     public (int Count, long Bytes) Size() { var f = Files().Select(Length).OfType<long>().ToList(); return (f.Count, f.Sum()); }
@@ -47,7 +56,7 @@ public sealed class Spool
     /// <summary>Paczka, której serwer nie może przyjąć: odkładamy ją, żeby nie blokowała następnych.</summary>
     public void Reject(string file)
     {
-        long n; try { n = Json.Unpack<EventBatch>(File.ReadAllBytes(file))?.Events.Count ?? 1; } catch (Exception ex) when (ex is JsonException or InvalidDataException) { n = 1; }
+        long n; try { n = Json.Unpack<JsonElement>(File.ReadAllBytes(file)).GetProperty("events").GetArrayLength(); } catch (Exception ex) when (ex is JsonException or InvalidDataException or KeyNotFoundException or InvalidOperationException) { n = 1; }
         File.Move(file, Unique(Path.GetFileName(file)));
         RejectedEvents += n; WriteAtomic(_count, JsonSerializer.SerializeToUtf8Bytes(RejectedEvents));
     }

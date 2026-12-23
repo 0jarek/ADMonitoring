@@ -5,7 +5,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <Content Include="Fixtures\*.xml" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Fixtures\*.xml;Fixtures\files\*.txt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

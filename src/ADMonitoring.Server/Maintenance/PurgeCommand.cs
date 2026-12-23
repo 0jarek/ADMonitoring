@@ -21,6 +21,7 @@ public sealed class PurgeCommand(IPurgeStore store, TextWriter o, Func<string, s
               zmienia politykę: po ilu miesiącach do archiwum i jak długo przechowywać
         Opcje:
           --user KONTO   konto SQL Servera; bez tej opcji bieżące konto Windows (PostgreSQL zawsze używa admon_purge)
+          --files        baza operacji na plikach zamiast bazy zdarzeń AD (list, delete i policy; ta baza nie ma archiwum)
           --yes          bez pytania o potwierdzenie
         Hasło do bazy program pyta przy starcie. Można je też podać na wejściu standardowym.
         """;
@@ -33,7 +34,7 @@ public sealed class PurgeCommand(IPurgeStore store, TextWriter o, Func<string, s
         var d = new Dictionary<string, string>();
         for (var i = 0; i < args.Length; i++)
         {
-            if (args[i] is "--by-policy" or "--yes") { d[args[i]] = ""; continue; }
+            if (args[i] is "--by-policy" or "--yes" or "--files") { d[args[i]] = ""; continue; }
             if (args[i] is not ("--before" or "--reason" or "--archive" or "--keep" or "--user")) throw new InvalidOperationException($"nieznana opcja: {args[i]}");
             if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal)) throw new InvalidOperationException($"brak wartości po {args[i]}");
             d[args[i]] = args[++i];
@@ -51,8 +52,9 @@ public sealed class PurgeCommand(IPurgeStore store, TextWriter o, Func<string, s
         if (verb == "policy")
         {
             var reason = Reason(x);
-            if (!x.TryGetValue("--archive", out var a) || !x.TryGetValue("--keep", out var k)) throw new InvalidOperationException("podaj --archive i --keep");
-            var p = MaintenanceRunner.Validate(new(Months(a), Months(k)));
+            var noArchive = x.ContainsKey("--files"); if (noArchive && x.GetValueOrDefault("--archive", "never") != "never") throw new InvalidOperationException("baza plików nie ma archiwum");
+            if (!x.TryGetValue("--archive", out var a) && !noArchive || !x.TryGetValue("--keep", out var k)) throw new InvalidOperationException("podaj --archive i --keep");
+            var p = MaintenanceRunner.Validate(new(Months(a ?? "never"), Months(k)));
             var change = $"archiwum {Text(policy.ArchiveAfterMonths)} -> {Text(p.ArchiveAfterMonths)}, usuwanie {Text(policy.DeleteAfterMonths)} -> {Text(p.DeleteAfterMonths)}";
             o.WriteLine($"Zmiana polityki: {change}");
             if (!x.ContainsKey("--yes") && ask("Zapisać? Wpisz TAK: ")?.Trim() != "TAK") { o.WriteLine("Przerwano, nic nie zmieniono."); return 1; }

@@ -24,6 +24,8 @@ Wszystkie porty i kierunki: [Wdrożenie: ruch sieciowy](instalacja.md#3-ruch-sie
 - **Treść GPO (opcjonalna):** skrypt na kontrolerze działa jako SYSTEM, tylko czyta i niczego nie wysyła sam; zdarzenia zabiera WEF. Plik skryptu i jego stan zmieniają tylko administratorzy. Łącza w SYSVOL są pomijane, żeby nie dało się kazać mu odczytać innych plików. Serwer przyjmuje treść tylko od kontrolerów znanych z katalogu. Kto przejmie kontroler domeny, może treść sfałszować albo zatrzymać.
 - **Panel -> powiadomienia (opcjonalne):** hasło SMTP tylko po STARTTLS, webhook tylko po HTTPS i bez śledzenia przekierowań. Wiadomości zawierają nazwy kont i domen, więc kanał bez szyfrowania wybieraj tylko w zaufanej sieci. Hasło SMTP, adres webhooka i klucz podpisu leżą w bazie zaszyfrowane kluczem panelu; panel ich nie pokazuje i nie wyśle zapisanego hasła na inny serwer. Kanały zmienia tylko `ADMonitoring-Admins`, a zmiany i próby są w dzienniku.
 
+- **Serwery plików (opcjonalne):** na serwerze plików nic nie działa. Dostaje GPO z audytem i wpis audytu na folderach, a zdarzenia zabiera WEF. ADMonitoring nie ma do niego żadnych praw i nie widzi treści plików. Ścieżki i nazwy plików bywają poufne: widzi je każdy z odczytem danej domeny.
+
 ## Niezmienność i usuwanie
 - Zapisanego eventu nikt nie zmieni ani nie usunie pojedynczo, także konto utrzymania.
 - Utrzymanie wykonuje tylko zdefiniowane operacje: aktualizacja schematu, partycje, archiwizacja. Na stałe nie usuwa niczego.
@@ -66,3 +68,5 @@ Dostęp do CA nie jest potrzebny ADMonitoring do pracy: szablony czyta zwykłe k
 
 ### Wyłączony audyt
 Aplikacja widzi tylko to, co zapisał kontroler. Wyłączenie audytu jest zdarzeniem (4719) i tworzy alert, a ciszę z serwera zgłasza osobna reguła.
+
+Administrator serwera plików może zdjąć audyt z folderu albo wyczyścić dziennik. Oba działania tworzą alert, o ile WEF zdążył je przesłać. Pliki audytu zebrane wcześniej są już w bazie. Kto ma fizyczny dostęp do dysku albo kopii zapasowej, odczyta pliki bez śladu.

@@ -21,7 +21,7 @@ function TextTokens({ value, onChange, placeholder, label, options, mono }: { va
 }
 
 /** Wyszukiwarka obiektów w katalogu. Tekst, którego nie ma w katalogu, można dodać jako nazwę lub wzorzec z *. */
-function ObjectSearch({ type, directory, onPick, onText, label }: { type: string; directory: boolean; onPick: (x: Found) => void; onText?: (s: string) => void; label: string }) {
+export function ObjectSearch({ type, directory, onPick, onText, label }: { type: string; directory: boolean; onPick: (x: Found) => void; onText?: (s: string) => void; label: string }) {
   const [q, setQ] = useState(''); const [d, setD] = useState(''); const [open, setOpen] = useState(false); const [on, setOn] = useState(0); const t = q.trim(); const ref = useRef<HTMLDivElement>(null);
   useEffect(() => { const x = setTimeout(() => setD(t), 200); return () => clearTimeout(x); }, [t]);
   const r = useApi<Found[]>(directory && d.length > 1 ? '/admin/rules/objects' + qs({ type, q: d }) : null); const ready = d === t && !r.loading && !r.stale; const found = ready && t.length > 1 ? r.data ?? [] : [];

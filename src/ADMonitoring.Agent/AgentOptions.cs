@@ -21,4 +21,16 @@ public sealed class AgentOptions
     public bool CheckCertificateRevocation { get; set; } = true;
     public EventFilterOptions Filter { get; set; } = new();
     public DirectoryOptions Directory { get; set; } = new();
+    /// <summary>Tylko usługa zdarzeń z serwerów plików.</summary>
+    public Files.FileAuditOptions Files { get; set; } = new();
+    /// <summary>Adresy na serwerze; każda usługa ma własne.</summary>
+    internal string BatchPath { get; set; } = "api/ingest/batch";
+    internal string StatusPath { get; set; } = "api/ingest/status";
+
+    /// <summary>Wartości domyślne usługi plików: osobny dziennik, osobna kolejka.</summary>
+    internal void UseFiles()
+    {
+        LogName = "ADMonitoring-Files/Operational"; ArchiveDir = @"D:\WEC-Pliki"; ArchivePattern = "Archive-ADMonitoring-Files*.evtx"; DataDir = @"D:\ADMonitoring\files-data"; BatchSize = 2000;
+        (BatchPath, StatusPath) = ("api/ingest/files/batch", "api/ingest/files/status");
+    }
 }

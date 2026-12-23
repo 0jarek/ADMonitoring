@@ -24,12 +24,21 @@ public static class StorageSetup
     public static IIngestStore Ingest(IConfiguration c) => Read(c) switch { ("postgres", var m, _) => new PostgresIngestStore(Pg(m, "admon_ingest")), ("sqlserver", var m, _) => new SqlServerIngestStore(Ms(m, "admon_ingest")), var (p, _, _) => throw Unknown(p) };
     public static IPanelStore Panel(IConfiguration c) => Read(c) switch { ("postgres", var m, var a) => PostgresDialect.CreatePanelStore(Pg(m, "admon_panel", 6), Pg(a, "admon_panel")), ("sqlserver", var m, var a) => SqlServerDialect.CreatePanelStore(Ms(m, "admon_panel"), Ms(a, "admon_panel")), var (p, _, _) => throw Unknown(p) };
     /// <summary>Polecenie purge. PostgreSQL: rola admon_purge z hasłem. SQL Server: login z hasłem albo bieżące konto Windows (user = null).</summary>
-    public static IPurgeStore Purge(IConfiguration c, string? user, string? password)
+    public static IPurgeStore Purge(IConfiguration c, string? user, string? password, bool files = false)
     {
         string Sql(string cs) { var b = new SqlConnectionStringBuilder(Ms(cs, "admon_purge")) { Pooling = false }; if (user is not null) { b.IntegratedSecurity = false; b.UserID = user; b.Password = password; } return b.ConnectionString; }
         NpgsqlDataSource Purger(string cs) => NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(cs) { Username = "admon_purge", Password = password, ApplicationName = "admon_purge" });
+        if (files) return Files<IPurgeStore>(c, f => new PostgresPurgeStore(Purger(f), null), f => new SqlServerPurgeStore(Sql(f), null)) ?? throw new InvalidOperationException("Baza plików nie jest skonfigurowana (Storage:FilesConnectionString).");
         return Read(c) switch { ("postgres", var m, var a) => new PostgresPurgeStore(Purger(m), Purger(a)), ("sqlserver", var m, var a) => new SqlServerPurgeStore(Sql(m), Sql(a)), var (p, _, _) => throw Unknown(p) };
     }
+    /// <summary>Osobna baza operacji na plikach; bez tego ustawienia cała obsługa plików jest wyłączona.</summary>
+    private static string? Files(IConfiguration c) => c["Storage:FilesConnectionString"] is { Length: > 0 } f ? f : null;
+    public static bool HasFiles(IConfiguration c) => Files(c) is not null;
+    private static T? Files<T>(IConfiguration c, Func<string, T> pg, Func<string, T> ms) where T : class => Files(c) is not { } f ? null : Read(c).Provider switch { "postgres" => pg(f), "sqlserver" => ms(f), var p => throw Unknown(p) };
+    public static IFileIngestStore? FileIngest(IConfiguration c) => Files<IFileIngestStore>(c, f => new PostgresFileIngestStore(Pg(f, "admon_ingest")), f => new SqlServerFileIngestStore(Ms(f, "admon_ingest")));
+    public static IFileStore? FilePanel(IConfiguration c) => Files(c, f => PostgresDialect.CreateFileStore(Pg(f, "admon_panel", 2)), f => SqlServerDialect.CreateFileStore(Ms(f, "admon_panel")));
+    public static IFileMaintenanceStore? FileMaintenance(IConfiguration c) => Files<IFileMaintenanceStore>(c, f => new PostgresFileMaintenanceStore(Pg(f, "admon_owner")), f => new SqlServerFileMaintenanceStore(Ms(f, "admon_owner")));
+
     public static bool IsPostgres(IConfiguration c) => Read(c).Provider == "postgres";
     public static IMaintenanceStore Maintenance(IConfiguration c) => Read(c) switch { ("postgres", var m, var a) => new PostgresMaintenanceStore(Pg(m, "admon_owner"), Pg(a, "admon_owner")), ("sqlserver", var m, var a) => new SqlServerMaintenanceStore(Ms(m, "admon_owner"), Ms(a, "admon_owner")), var (p, _, _) => throw Unknown(p) };
 }

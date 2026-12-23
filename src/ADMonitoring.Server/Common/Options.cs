@@ -19,6 +19,8 @@ public sealed class MaintenanceOptions
     // polityka tylko na start; potem zmienia ją polecenie purge policy
     public int? InitialArchiveAfterMonths { get; set; } = 12;
     public int? InitialDeleteAfterMonths { get; set; } = 24;
+    /// <summary>Baza plików: po ilu miesiącach purge --files --by-policy usuwa dane.</summary>
+    public int? InitialFilesDeleteAfterMonths { get; set; } = 12;
 }
 
 public sealed class AccessOptions

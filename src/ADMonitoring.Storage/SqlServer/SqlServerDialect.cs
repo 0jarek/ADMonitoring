@@ -12,6 +12,8 @@ public sealed class SqlServerDialect : ISqlDialect
     // lista idzie jako JSON w jednym parametrze: bez limitu 2100 parametrów i z jednym planem zapytania
     public string In(string c, string p) => $"{c} IN (SELECT v COLLATE DATABASE_DEFAULT FROM OPENJSON({p}) WITH (v nvarchar(4000) '$'))";
     public object List<T>(IReadOnlyCollection<T> v) => System.Text.Json.JsonSerializer.Serialize(v);
+    public string Concat => "+";
+    public static IFileStore CreateFileStore(string db) => new SqlFileStore(SqlClientFactory.Instance.CreateDataSource(db), new SqlServerDialect());
     public string Bool(bool v) => v ? "1" : "0";
     public string Bucket(string c, bool daily) => daily ? $"DATEADD(day, DATEDIFF(day, 0, {c}), 0)" : $"DATEADD(hour, DATEDIFF(hour, 0, {c}), 0)";
 

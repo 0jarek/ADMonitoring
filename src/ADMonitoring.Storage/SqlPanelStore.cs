@@ -17,6 +17,8 @@ public interface ISqlDialect
     object List<T>(IReadOnlyCollection<T> values);
     string Bucket(string column, bool daily);
     string Bool(bool value);
+    /// <summary>Operator łączenia tekstów.</summary>
+    string Concat { get; }
 }
 
 /// <summary>Zapytania panelu, wspólne dla wszystkich silników. Wartości idą zawsze jako parametry, nazwy kolumn z zamkniętych list.</summary>

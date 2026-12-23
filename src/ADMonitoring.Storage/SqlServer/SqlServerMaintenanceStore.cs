@@ -24,7 +24,7 @@ public sealed partial class SqlServerMaintenanceStore(string main, string archiv
 
     [GeneratedRegex(@"^GO\s*$", RegexOptions.Multiline)] private static partial Regex Go();
 
-    private static async Task<int> Migrate(string cs, string prefix, int target, CancellationToken ct)
+    internal static async Task<int> Migrate(string cs, string prefix, int target, CancellationToken ct)
     {
         await using var c = await Open(cs, ct); await using var tx = await c.BeginTransactionAsync(ct);
         await c.ExecuteAsync("SET XACT_ABORT ON; EXEC sp_getapplock @Resource = 'admon_schema', @LockMode = 'Exclusive', @LockTimeout = 60000; IF OBJECT_ID('schema_version') IS NULL CREATE TABLE schema_version (version int PRIMARY KEY, applied_at datetime2(6) NOT NULL DEFAULT SYSUTCDATETIME())", transaction: tx);
@@ -103,13 +103,13 @@ public sealed partial class SqlServerMaintenanceStore(string main, string archiv
 }
 
 /// <summary>Polecenie „purge” na koncie z rolą admon_purge: może tylko policzyć i usunąć całe miesiące, zmienić politykę i dopisać do dziennika.</summary>
-public sealed class SqlServerPurgeStore(string main, string archive) : IPurgeStore
+public sealed class SqlServerPurgeStore(string main, string? archive) : IPurgeStore
 {
     static SqlServerPurgeStore() => DapperSetup.Apply();
-    private Task<SqlConnection> Open(bool inArchive, CancellationToken ct) => SqlServerMaintenanceStore.Open(inArchive ? archive : main, ct);
+    private Task<SqlConnection> Open(bool inArchive, CancellationToken ct) => SqlServerMaintenanceStore.Open(inArchive ? archive! : main, ct);
     public async Task<RetentionPolicy> PolicyAsync(CancellationToken ct) { await using var c = await Open(false, ct); return await c.QuerySingleAsync<RetentionPolicy>("SELECT archive_after_months, delete_after_months FROM retention_policy"); }
     public async Task SetPolicyAsync(RetentionPolicy p, CancellationToken ct) { await using var c = await Open(false, ct); await c.ExecuteAsync("EXEC admon_set_policy @ArchiveAfterMonths, @DeleteAfterMonths", p); }
-    public async Task<IReadOnlyList<MonthCount>> MonthsAsync(bool inArchive, CancellationToken ct) { await using var c = await Open(inArchive, ct); return [.. (await c.QueryAsync<(DateTime M, long N)>("EXEC admon_purge_months")).Select(x => new MonthCount(DateOnly.FromDateTime(x.M), x.N))]; }
+    public async Task<IReadOnlyList<MonthCount>> MonthsAsync(bool inArchive, CancellationToken ct) { if (inArchive && archive is null) return []; await using var c = await Open(inArchive, ct); return [.. (await c.QueryAsync<(DateTime M, long N)>("EXEC admon_purge_months")).Select(x => new MonthCount(DateOnly.FromDateTime(x.M), x.N))]; }
     public async Task<long> DropMonthAsync(DateOnly month, bool inArchive, CancellationToken ct) { await using var c = await Open(inArchive, ct); return await c.ExecuteScalarAsync<long>("EXEC admon_purge_month @month", new { month = month.ToDateTime(default) }, commandTimeout: 0); }
     public Task LogAsync(string operation, string details, CancellationToken ct) => SqlServerMaintenanceStore.WriteLogAsync(main, operation, details, ct);
 }

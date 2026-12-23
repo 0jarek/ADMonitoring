@@ -94,7 +94,7 @@ export function EventDrawer({ id, time, onClose, onOpen }: { id: number; time: s
   </Drawer>{alarm && d && e && <AlertFromEvent prefill={fromEvent(e, d)} onClose={() => setAlarm(false)} onSaved={() => { setAlarm(false); setSaved(true); }} />}</>;
 }
 
-function Acl({ d }: { d: EventDetail }) {
+export function Acl({ d }: { d: Pick<EventDetail, 'acl' | 'names'> }) {
   const own = d.acl.filter(a => !a.inherited); const inh = d.acl.length - own.length;
   if (!d.acl.length) return <p className="muted">{tr('Bez różnic we wpisach dostępu (zmienił się właściciel, kolejność albo brakuje drugiej wersji).', 'No differences in access entries (the owner or order changed, or the other version is missing).')}</p>;
   return <div className="diff">{own.map((a, i) => <div key={i} className={a.added ? 'add' : 'del'}>{!a.allow && <b>{tr('Odmowa', 'Deny')} </b>}<Ident sid={a.trustee} name={a.trustee} names={d.names} />: {a.rights} {a.critical && <span className="tag bad">{tr('niebezpieczne', 'dangerous')}</span>}</div>)}{inh > 0 && <p className="muted small">{tr('oraz', 'and')} {inh} {tr('zmian odziedziczonych', 'inherited changes')}</p>}</div>;

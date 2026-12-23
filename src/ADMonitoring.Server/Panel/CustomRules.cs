@@ -278,6 +278,7 @@ public static class BuiltinRules
         "cert_impersonation" or "cert_powerful" => (null, null,
             [new("Event 4887 z urzędu certyfikacji. Reguła porównuje nazwy z certyfikatu z kontem wnioskodawcy i sprawdza w katalogu, czy szablon pozwala na logowanie.", "Event 4887 from the CA. The rule compares the names in the certificate with the requester's account and checks in the directory whether the template allows logon."),
              new("Takiego porównania nie da się zapisać jako reguły własnej.", "Such a comparison cannot be written as a custom rule.")]),
+        _ when id.StartsWith("files_", StringComparison.Ordinal) => (null, null, [new("Reguła czyta osobną bazę operacji na plikach. Reguły własne działają na zdarzeniach AD, więc nie da się jej skopiować.", "The rule reads the separate file operations database. Custom rules work on AD events, so it cannot be copied.")]),
         "cert_template_risk" => (null, null, [new("Reguła ocenia ustawienia i uprawnienia szablonów z synchronizacji katalogu, nie eventy.", "The rule evaluates template settings and permissions from the directory synchronization, not events.")]),
         "password_spray" => (new() { EventIds = FailIds, Success = false }, new(c.Threshold, c.Minutes, "source", "actor"),
             [new("Oryginał liczy jedną próbę na konto i sekundę, bo jedno błędne hasło zapisuje kilka eventów (4625 i 4771/4776).", "The original counts one attempt per account and second, because one wrong password writes several events (4625 and 4771/4776).")]),

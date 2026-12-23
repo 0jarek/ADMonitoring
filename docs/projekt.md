@@ -23,6 +23,9 @@ Tożsamość eventu to czas + komputer + dziennik + oryginalny numer rekordu i j
 | Liczby godzinowe obok eventów | wykresy nie czytają całej tabeli; uzupełnia je wyzwalacz w bazie w tej samej transakcji, więc zawsze zgadzają się z eventami |
 | XML obok pól | oryginał jest dowodem, a nowe pola da się z niego wyliczyć później |
 | Dwie grupy w AD, reszta w aplikacji | role dla domen bez mnożenia grup |
+| Pliki osobno: dziennik na WEC, usługa, kolejka i baza | plików jest dużo więcej niż zmian w AD; ich zalew ani awaria nie zatrzymują zbierania z kontrolerów. Usługa plików ma niższy priorytet, a serwer przyjmuje jej paczki po jednej |
+| Bez agenta na serwerach plików | wystarczają audyt Windows i WEF; zbędne zdarzenia odsiewa zapytanie subskrypcji już na serwerze plików |
+| W bazie plików operacje, nie eventy | Windows zapisuje użycie praw: jedno usunięcie to dwa eventy, a zapis dokumentu kilkanaście. Usługa składa je w jedną operację. Oryginalny XML zostaje tylko w dzienniku na WEC i jego archiwach (domyślnie 7 dni) |
 | PostgreSQL jako pierwszy silnik | bez licencji, partycje, kopiowanie binarne; SQL Server przechodzi te same testy |
 
 ## Co sprawdzono
@@ -38,16 +41,18 @@ Na żywo w środowisku testowym, 2026-12-11 (PostgreSQL 18, serwer WEC i serwer 
 | Usuwanie danych | w wersji 1.5 wnioski w panelu; od 1.6 polecenie `purge` na serwerze z hasłem do bazy, sprawdzone na PostgreSQL w labie |
 | Ataki w labie (1.9): zgadywanie haseł na 15 kontach, Kerberoasting (8 usług, bilety RC4) | oba wykryte i zgłoszone alertem; przy zgadywaniu haseł wszystkie 44 nieudane próby z kontrolera są w bazie |
 | SQL Server 2022 na Windows zamiast PostgreSQL (1.9) | instalacja, panel, raporty i `purge` działają; te same eventy co w PostgreSQL |
+| 3000 plików utworzonych i usuniętych w 16 s przy zatrzymanej usłudze plików (1.11) | zdarzenia AD przychodziły dalej; po starcie usługi w bazie po 25 s było dokładnie 3000 utworzeń i 3000 usunięć |
+| Odczyt pliku z folderu pod nadzorem (1.11) | alert dla osoby spoza grupy; usunięcie pliku przez członka grupy alertu nie tworzy |
 | Rola tylko dla jednej domeny | operator z rolą w jednej domenie obsłuży alert i wyeksportuje CSV, w innej domenie dostaje 403 |
 
-Testy automatyczne: 172, w tym ten sam zestaw dla PostgreSQL 18 i SQL Server 2022.
+Testy automatyczne: 212, w tym ten sam zestaw dla PostgreSQL 18 i SQL Server 2022.
 
 Niesprawdzone na żywo: archiwizacja i usuwanie na danych testowych (są za młode; sprawdzają to testy), archiwizacja dziennika WEC dokładnie w chwili odczytu, kasowanie archiwów WEC po 30 dniach, dłuższa awaria serwera WEC.
 
 ## Znane ograniczenia
 - **Treść GPO:** wymaga skryptu na kontrolerach. Ustawienia rejestru mają nazwy kluczy, bez opisów z szablonów ADMX; ustawień, których panel nie rozkłada (np. IPsec, sieci bezprzewodowe), nie widać. Dwie zmiany w ciągu kilku minut łączą się w jedną.
 - **Certyfikaty:** ocena obejmuje to, co jest w AD. Ustawień samego CA (ESC6, ESC7, ESC8, ESC11) nie widać, a zmiana wprost w rejestrze serwera CA (także `certutil -setreg`) nie tworzy zdarzenia CA. Eksport klucza urzędu też go nie tworzy, więc certyfikatów podrobionych skradzionym kluczem panel nie wykryje. Grup w uprawnieniach szablonu nie rozwijamy: grupa, w której przez zagnieżdżenie jest każdy, liczy się jako wymieniona grupa. Zgodność certyfikatu z wnioskodawcą sprawdzamy tylko dla domen z synchronizacją katalogu.
-- **Pliki i udziały** nie są obsługiwane.
+- **Pliki i udziały:** tylko serwery Windows. Windows nie zapisuje nowej nazwy pliku po zmianie nazwy; widać starą nazwę, folder docelowy i kto to zrobił. Pustego folderu nie widać przy tworzeniu, chyba że włączono `-Read` albo `-NewFolders`. Gdy Windows nie zapisał, czym się skończyło otwarcie z prawem usunięcia, wpis ma uwagę. Skopiowania pliku na zewnątrz nie da się odróżnić od odczytu. Nie wiadomo, co zmieniono w treści. Raporty okresowe nie obejmują plików. Serwer z domeny, z której nie przychodzą żadne inne dane, nie jest widoczny w panelu. Zmierzono serię 6000 operacji z jednego serwera; stałego dużego ruchu z wielu serwerów nie mierzono. Zapisu z prawdziwego Worda i Excela nie sprawdzono, tylko ten sam sposób zapisu odtworzony skryptem.
 - **Raporty:** pokazują AD, a nie systemy finansowe, bazy ani aplikacje. Zasady haseł to domyślna polityka domeny, bez osobnych polityk (PSO). Odnośniki do ISO 27001 i COBIT nie były sprawdzone z płatnym tekstem norm. Raportów na razie nie usuwa żadne narzędzie, także po okresie przechowywania.
 - **Powiadomienia:** e-mail i syslog sprawdzono w labie na lokalnych odbiornikach, webhook w testach; nie sprawdzono na prawdziwym Teams, Slacku ani z STARTTLS, logowaniem do SMTP i syslogiem po TLS.
 - **Wydajność:** zmierzona na PostgreSQL, 6 mln eventów z 30 dni (ok. 200 tys. dziennie). Wykresy i liczniki do 40 ms, listy zdarzeń do 20 ms, rankingi (np. kto najczęściej) za 7 dni do 1,6 s, za 30 dni do 2,2 s, raport ogólny za 30 dni 5 s. Większych baz ani SQL Servera przy takiej liczbie nie mierzono. Filtr po nazwie, adresie czy komputerze liczy wykres z samych eventów, więc przy długim okresie trwa dłużej.

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { lang, tr } from './i18n';
 
-export interface Me { sid: string; name: string; displayName: string; isAdmin: boolean; isRootAdmin: boolean; levels: Record<string, number>; version: string }
+export interface Me { sid: string; name: string; displayName: string; isAdmin: boolean; isRootAdmin: boolean; files: boolean; levels: Record<string, number>; version: string }
 export interface EventRow {
   id: number; time: string; computer: string; domain: string; channel: string; recordId: number; eventId: number; category: string; action: string; success: boolean;
   actorSid: string | null; actorSidSource: string | null; actorName: string | null; actorDomain: string | null; actorLogonId: string | null;

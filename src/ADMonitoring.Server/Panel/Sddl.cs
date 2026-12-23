@@ -47,7 +47,7 @@ public static partial class Sddl
         AceChange[] taken = owner.Length > 0 && now.Length > 0 && owner != now ? [new(true, true, Sid(now, domainSid), NewOwner.For(en), false, now is not ("SY" or "BA" or "DA" or "EA" or "SA"))] : [];
         return [.. taken.Concat(b.Except(a).Select(x => Describe(x, true, domainSid, en)).Concat(a.Except(b).Select(x => Describe(x, false, domainSid, en)))).OfType<AceChange>().OrderBy(x => x.Inherited).ThenByDescending(x => x.Critical)];
     }
-    private static string Sid(string s, string? domainSid) => WellKnown.TryGetValue(s, out var w) ? w.StartsWith('-') ? domainSid + w : w : s;
+    internal static string Sid(string s, string? domainSid) => WellKnown.TryGetValue(s, out var w) ? w.StartsWith('-') ? domainSid + w : w : s;
     private static HashSet<string> Aces(string? s) => s is null ? [] : [.. Ace().Matches(s).Select(m => m.Groups[1].Value).Where(v => !v.StartsWith("AU;") && !v.StartsWith("OU;"))];
 
     private static AceChange? Describe(string ace, bool added, string? domainSid, bool en)

@@ -1,10 +1,12 @@
 import { useApi, type Health } from '../api';
 import { tr } from '../i18n';
+import { useMe } from '../me';
+import type { FileServers } from './Files';
 import { ago, fmtDay, n, State, Time } from '../ui';
 
 const mb = (b: number) => `${n(Math.round(b / 1048576))} MB`;
 export function Collection() {
-  const r = useApi<Health>('/health', 30); const h = r.data; const now = Date.now(); const old = (t: string, min: number) => now - +new Date(t) > min * 60e3;
+  const r = useApi<Health>('/health', 30); const h = r.data; const files = useApi<FileServers>(useMe().files ? '/files/servers' : null, 30); const now = Date.now(); const old = (t: string, min: number) => now - +new Date(t) > min * 60e3;
   return <>
     <div className="head"><h1>{tr('Zbieranie danych', 'Data collection')}</h1></div>
     <State loading={r.loading} error={r.error} empty={h ? false : undefined}>{h && <div className="grid">
@@ -13,7 +15,10 @@ export function Collection() {
         <p className="muted small">{tr('Pozycja w dzienniku Forwarded Events', 'Position in the Forwarded Events log')}: {n(a.position)}. {tr('Wersja', 'Version')} {a.version.split('+')[0]}.</p></div>)}
       {!h.agents.length && <div className="note c12">{tr('Żaden agent jeszcze się nie zgłosił.', 'No agent has reported yet.')}</div>}
       <div className="card flush c7"><div className="chead"><h2>{tr('Serwery źródłowe', 'Source servers')} ({h.sources.length})</h2></div><div className="tw"><table><thead><tr><th>{tr('Serwer', 'Server')}</th><th>{tr('Ostatni event', 'Last event')}</th><th>{tr('Odebrany', 'Received')}</th><th>{tr('Stan', 'State')}</th></tr></thead><tbody>{h.sources.map(s => <tr key={s.computer}><td>{s.computer}</td><td><Time t={s.lastEventTime} /></td><td className="nowrap">{ago(s.lastSeen)}</td><td>{old(s.lastEventTime, 1440) ? <span className="tag bad">{tr('cisza', 'silent')}</span> : old(s.lastEventTime, 60) ? <span className="tag" title={tr('Zwykły serwer może nie mieć eventów audytowych przez godziny. Ciszę kontrolerów zgłasza alert.', 'An ordinary server may have no audit events for hours. Silent domain controllers raise an alert.')}>{tr('bez nowych', 'nothing new')}</span> : <span className="tag ok">{tr('działa', 'working')}</span>}</td></tr>)}</tbody></table></div></div>
+      {files.error && <div className="note c12">{tr('Baza operacji na plikach nie odpowiada', 'The file operations database is not responding')}: {files.error}</div>}
       <div className="card flush c5"><div className="chead"><h2>{tr('Synchronizacja katalogu', 'Directory synchronization')}</h2></div><div className="tw"><table><thead><tr><th>{tr('Domena', 'Domain')}</th><th className="num">{tr('Obiektów', 'Objects')}</th><th>{tr('Ostatnia', 'Last')}</th></tr></thead><tbody>{h.domains.map(d => <tr key={d.domain}><td>{d.domain} <span className="muted">{d.netbios}</span></td><td className="num">{n(d.objectCount)}</td><td className="nowrap">{ago(d.syncedAt)} {old(d.syncedAt, 180) && <span className="tag bad">{tr('stara', 'stale')}</span>}</td></tr>)}</tbody></table></div></div>
+      {files.data && <div className="card flush c12"><div className="chead"><h2>{tr('Serwery plików', 'File servers')} ({files.data.servers.length})</h2><span className="muted small">{files.data.agents.map(a => <span key={a.agent}>{tr('osobna usługa na', 'separate service on')} {a.agent}: {old(a.sentAt, 5) ? <span className="tag bad">{tr('brak sygnału od', 'no signal since')} {ago(a.sentAt)}</span> : <span className="tag ok">{tr('działa', 'running')}</span>} {tr('w kolejce', 'queued')} {n(a.queuedBatches)}, {tr('brakujących', 'missing')} {n(a.missingEvents)}, {tr('odrzuconych', 'rejected')} {n(a.rejectedEvents)}</span>)}</span></div>
+        <div className="tw"><table><thead><tr><th>{tr('Serwer', 'Server')}</th><th>{tr('Ostatnia operacja', 'Last operation')}</th><th>{tr('Odebrana', 'Received')}</th></tr></thead><tbody>{files.data.servers.map(s => <tr key={s.name}><td>{s.name}</td><td><Time t={s.lastEventTime} /></td><td>{ago(s.lastSeen)}</td></tr>)}</tbody></table>{!files.data.servers.length && <div className="empty">{tr('Jeszcze nic nie przyszło.', 'Nothing has arrived yet.')}</div>}</div></div>}
     </div>}</State>
   </>;
 }

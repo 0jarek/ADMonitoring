@@ -83,6 +83,8 @@ public sealed partial class AlertEngine(IPanelStore store, NameResolver names, I
     }
 
     private Task Raise(string rule, string key, string domain, Txt title, Txt details, string? sid, string? name, DateTime first, DateTime last, int count, Dictionary<string, string> query, DateTime now, CancellationToken ct, string? severity = null, bool reopen = true) =>
+        RaiseAsync(store, rule, key, domain, title, details, sid, name, first, last, count, query, now, ct, severity, reopen);
+    internal static Task RaiseAsync(IPanelStore store, string rule, string key, string domain, Txt title, Txt details, string? sid, string? name, DateTime first, DateTime last, int count, Dictionary<string, string> query, DateTime now, CancellationToken ct, string? severity = null, bool reopen = true) =>
         store.RaiseAlertAsync(new()
         {
             Id = Guid.NewGuid().ToString("N"), DedupeKey = DedupeKey($"{rule}|{key}"), Rule = rule, Severity = severity ?? AlertRules.Get(rule).Severity, Domain = domain, Title = title.Pl, Details = details.Pl, TitleEn = title.En, DetailsEn = details.En, SubjectSid = sid?.Clip(190), SubjectName = name?.Clip(1000),
@@ -323,15 +325,19 @@ public sealed partial class AlertEngine(IPanelStore store, NameResolver names, I
                 await Raise("source_silent", $"{s.Computer}|{s.LastEventTime:yyyyMMddHHmm}", dom, new($"{s.Computer} milczy", $"{s.Computer} is silent"), new($"Ostatni event: {s.LastEventTime:yyyy-MM-dd HH:mm} UTC.", $"Last event: {s.LastEventTime:yyyy-MM-dd HH:mm} UTC."), null, s.Computer, s.LastEventTime, now, 1, new() { ["computer"] = s.Computer }, now, ct, reopen: false);
             }
         if (!cfg["agent_problem"].Enabled) return;
-        foreach (var a in agents)
-        {
-            var dom = a.Agent[(a.Agent.IndexOf('.') + 1)..].ToLowerInvariant();
-            if (a.SentAt < now.AddMinutes(-10)) await Raise("agent_problem", $"{a.Agent}|silent|{a.SentAt:yyyyMMddHHmm}", dom, new($"Agent {a.Agent} nie zgłasza się", $"Agent {a.Agent} is not reporting"), new($"Ostatni sygnał: {a.SentAt:yyyy-MM-dd HH:mm} UTC. Eventy czekają na WEC.", $"Last signal: {a.SentAt:yyyy-MM-dd HH:mm} UTC. Events are waiting on WEC."), null, a.Agent, a.SentAt, now, 1, [], now, ct, reopen: false);
-            if (a.MissingEvents > 0) await Raise("agent_problem", $"{a.Agent}|missing|{a.MissingEvents}", dom, new($"Agent {a.Agent}: brakuje {a.MissingEvents} eventów", $"Agent {a.Agent}: {a.MissingEvents} events missing"), new("Tych eventów nie było już w dzienniku WEC ani w jego archiwach.", "These events were no longer in the WEC log or its archives."), null, a.Agent, now, now, 1, [], now, ct, reopen: false);
-            // kolejny alert dopiero po podwojeniu liczby, żeby seria odrzuceń nie zalała listy
-            if (a.RejectedEvents > 0) await Raise("agent_problem", $"{a.Agent}|rejected|{System.Numerics.BitOperations.Log2((ulong)a.RejectedEvents)}", dom, new($"Agent {a.Agent}: odrzuconych eventów: {a.RejectedEvents}", $"Agent {a.Agent}: rejected events: {a.RejectedEvents}"), new("Nie ma ich w bazie. Oryginały są na serwerze WEC w katalogu agent-data\\rejected, a powód w dzienniku Application.", "They are not in the database. The originals are on the WEC server in agent-data\\rejected, the reason is in the Application log."), null, a.Agent, now, now, 1, [], now, ct, reopen: false);
-            if (a.CertificateExpires < now.AddDays(30)) await Raise("agent_problem", $"{a.Agent}|cert|{a.CertificateExpires:yyyyMMdd}", dom, new($"Certyfikat agenta {a.Agent} wygasa {a.CertificateExpires:yyyy-MM-dd}", $"Agent {a.Agent} certificate expires {a.CertificateExpires:yyyy-MM-dd}"), new("Po wygaśnięciu agent przestanie wysyłać eventy.", "After it expires the agent will stop sending events."), null, a.Agent, now, now, 1, [], now, ct, reopen: false);
-        }
+        foreach (var a in agents) await AgentAsync(store, a, a.Agent[(a.Agent.IndexOf('.') + 1)..].ToLowerInvariant(), false, now, ct);
+    }
+
+    /// <summary>Problemy jednej usługi zbierającej: zwykłego agenta albo osobnej usługi plików na WEC.</summary>
+    internal static async Task AgentAsync(IPanelStore store, AgentStatus a, string dom, bool files, DateTime now, CancellationToken ct)
+    {
+        var id = files ? $"files|{a.Agent}" : a.Agent; var label = files ? "Agent plików" : "Agent"; var gen = files ? "agenta plików" : "agenta"; var labelEn = files ? "File agent" : "Agent";
+        Task Raise(string rule, string key, string domain, Txt title, Txt details, string? sid, string? name, DateTime first, DateTime last, int count, Dictionary<string, string> query, DateTime at, CancellationToken c, bool reopen) => RaiseAsync(store, rule, key, domain, title, details, sid, name, first, last, count, query, at, c, reopen: reopen);
+        if (a.SentAt < now.AddMinutes(-10)) await Raise("agent_problem", $"{id}|silent|{a.SentAt:yyyyMMddHHmm}", dom, new($"{label} {a.Agent} nie zgłasza się", $"{labelEn} {a.Agent} is not reporting"), new($"Ostatni sygnał: {a.SentAt:yyyy-MM-dd HH:mm} UTC. Eventy czekają na WEC.", $"Last signal: {a.SentAt:yyyy-MM-dd HH:mm} UTC. Events are waiting on WEC."), null, a.Agent, a.SentAt, now, 1, [], now, ct, reopen: false);
+        if (a.MissingEvents > 0) await Raise("agent_problem", $"{id}|missing|{a.MissingEvents}", dom, new($"{label} {a.Agent}: brakuje {a.MissingEvents} eventów", $"{labelEn} {a.Agent}: {a.MissingEvents} events missing"), new("Tych eventów nie było już w dzienniku WEC ani w jego archiwach.", "These events were no longer in the WEC log or its archives."), null, a.Agent, now, now, 1, [], now, ct, reopen: false);
+        // kolejny alert dopiero po podwojeniu liczby, żeby seria odrzuceń nie zalała listy
+        if (a.RejectedEvents > 0) await Raise("agent_problem", $"{id}|rejected|{System.Numerics.BitOperations.Log2((ulong)a.RejectedEvents)}", dom, new($"{label} {a.Agent}: odrzuconych eventów: {a.RejectedEvents}", $"{labelEn} {a.Agent}: rejected events: {a.RejectedEvents}"), new($"Nie ma ich w bazie. Oryginały są na serwerze WEC w katalogu {(files ? "files" : "agent")}-data\\rejected, a powód w dzienniku Application.", $"They are not in the database. The originals are on the WEC server in {(files ? "files" : "agent")}-data\\rejected, the reason is in the Application log."), null, a.Agent, now, now, 1, [], now, ct, reopen: false);
+        if (a.CertificateExpires < now.AddDays(30)) await Raise("agent_problem", $"{id}|cert|{a.CertificateExpires:yyyyMMdd}", dom, new($"Certyfikat {gen} {a.Agent} wygasa {a.CertificateExpires:yyyy-MM-dd}", $"{labelEn} {a.Agent} certificate expires {a.CertificateExpires:yyyy-MM-dd}"), new("Po wygaśnięciu agent przestanie wysyłać eventy.", "After it expires the agent will stop sending events."), null, a.Agent, now, now, 1, [], now, ct, reopen: false);
     }
 
     private static string? PasswordLastSet(EventFull e) { try { using var d = JsonDocument.Parse(e.Data); return d.RootElement.TryGetProperty("PasswordLastSet", out var v) ? v.GetString()?.Trim() : null; } catch (JsonException) { return null; } }

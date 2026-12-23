@@ -29,6 +29,7 @@ public sealed class CollectWorker(Collector collector, IOptions<AgentOptions> o,
             }
             ct.WaitHandle.WaitOne(wait);
         }
+        if (collector is Files.FileCollector f) f.Save();
     }
 }
 
@@ -79,7 +80,7 @@ public sealed class SendWorker(Spool spool, Collector collector, HttpClient http
         using var body = new ByteArrayContent(await File.ReadAllBytesAsync(file, ct));
         body.Headers.ContentType = new MediaTypeHeaderValue("application/json");
         body.Headers.ContentEncoding.Add("gzip");
-        using var r = await http.PostAsync(new Uri(o.Value.ServerUrl, "api/ingest/batch"), body, ct);
+        using var r = await http.PostAsync(new Uri(o.Value.ServerUrl, o.Value.BatchPath), body, ct);
         if (r.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.RequestEntityTooLarge)
         {
             log.LogError("Serwer odrzucił paczkę {File}: {Status} {Body}. Plik jest w katalogu rejected.", Path.GetFileName(file), (int)r.StatusCode, await r.Content.ReadAsStringAsync(ct));
@@ -96,7 +97,7 @@ public sealed class SendWorker(Spool spool, Collector collector, HttpClient http
     private async Task SendStatus(CancellationToken ct)
     {
         var s = collector.State; var (count, bytes) = spool.Size();
-        using var r = await http.PostAsJsonAsync(new Uri(o.Value.ServerUrl, "api/ingest/status"), new AgentStatus
+        using var r = await http.PostAsJsonAsync(new Uri(o.Value.ServerUrl, o.Value.StatusPath), new AgentStatus
         {
             Agent = Net.MachineName(), Version = Version, SentAt = DateTime.UtcNow, Position = s.Position, LastEventTime = s.LastEventTime,
             QueuedBatches = count, QueuedBytes = bytes, MissingEvents = s.Missing, RejectedEvents = s.Rejected + spool.RejectedEvents, CertificateExpires = CertificateExpires(), Certificates = LogonCertificates(),

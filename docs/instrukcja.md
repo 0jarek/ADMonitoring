@@ -26,6 +26,7 @@ Język można też zmienić na stronie logowania („English” pod formularzem)
 | **Konta i grupy** | użytkownicy, komputery i grupy z AD, także usunięte |
 | **Zasady grupy** | GPO: gdzie podlinkowane, kto i kiedy zmienił |
 | **Certyfikaty** | szablony i ich słabości, urzędy certyfikacji, wydane i unieważnione certyfikaty |
+| **Pliki** | kto utworzył, zmienił, usunął lub odczytał plik na serwerze plików (gdy włączono) |
 | **Raporty** | raporty okresowe i dla audytora (SOX, ISO 27001, PCI DSS, NIS2, RODO) oraz gotowe zestawienia, np. kto ma uprawnienia administracyjne, konta nieaktywne, hasła bez wygasania |
 | **Zbieranie danych** | czy agent, serwery i synchronizacja działają |
 | **Administracja** | role, reguły alertów (także własne), synchronizacja katalogu AD, retencja, dziennik panelu |
@@ -157,6 +158,31 @@ Unieważnienia, odmowy i zwykłe wydania są w **Zdarzeniach**, w kategorii Cert
 - Serwer, który wydaje certyfikaty innym (NDES, Intune, systemy kart), z natury wnioskuje w cudzym imieniu. Zwykłe cele łączą się w jeden alert na dobę dla danego konta i szablonu, a administratorzy i kontrolery zawsze dostają osobny.
 - Panel nie widzi ustawień zapisanych tylko na serwerze urzędu: nazwy z atrybutów wniosku (ESC6), menedżerów urzędu (ESC7), strony certsrv (ESC8), wniosków bez szyfrowania (ESC11). Zauważy ich **zmianę** wykonaną konsolą urzędu, ale nie stan zastany ani wpis zmieniony wprost w rejestrze.
 
+## Pliki
+Strona **Pliki** jest osobna, bo operacji na plikach jest dużo więcej niż zdarzeń z AD. Włącza ją [instalacja](instalacja.md#513-serwery-plików-opcjonalnie).
+
+- **Folder z zawartością** szuka w folderze i wszystkim pod nim, **Ścieżka zawiera** po fragmencie nazwy, także `*.xlsx`.
+- Kliknięcie w wiersz pokazuje szczegóły i historię pliku. Przy zmianie uprawnień widać, komu co dodano i odebrano.
+- **Skąd** to adres komputera użytkownika. „Na serwerze” znaczy, że ktoś pracował na samym serwerze; obok jest nazwa programu.
+- Powtórne zapisy tego samego pliku przez tę samą osobę łączą się w jeden wpis na 5 minut, odczyty na 15 minut. Liczba powtórzeń jest przy wpisie.
+- **Odczyty** widać tylko w folderach, w których włączono ich audyt. Odczyt to także kopiowanie i podgląd pliku.
+- Po zmianie nazwy widać starą nazwę i folder docelowy. **Nowej nazwy Windows nie zapisuje.**
+
+**Foldery pod nadzorem** (tylko `ADMonitoring-Admins`): alert, gdy w folderze zrobi coś osoba spoza listy. Przykład: folder `D:\Dane\Kadry`, działanie **Odczyt**, bez alertu dla grupy `Kadry`. Gdy nie da się ustalić grup danej osoby, alert powstaje.
+
+| Alert | Kiedy |
+|---|---|
+| Masowa zmiana lub usuwanie | jedna osoba w krótkim czasie zmienia lub usuwa wiele plików, np. program szyfrujący |
+| Masowy odczyt | jedna osoba w krótkim czasie czyta wiele plików |
+| Folder pod nadzorem | działanie osoby spoza listy |
+| Wiele odmów | ktoś próbuje otwierać pliki, do których nie ma praw |
+| Dostęp dla szerokiej grupy | plik lub folder otwarto dla wszystkich lub wszystkich użytkowników domeny |
+| Ograniczony audyt | zdjęto audyt z folderu albo wyczyszczono dziennik |
+| Zmiana udziału | utworzenie, zmiana, usunięcie |
+| Serwer plików milczy | od dawna nic nie przyszło |
+
+Progi są w **Administracja > Reguły**.
+
 ## Powiadomienia
 **Administracja > Powiadomienia > Dodaj kanał**. Kanałów może być do 20, każdy z własnym progiem ważności, domenami, regułami i językiem.
 
@@ -224,5 +250,6 @@ cd D:\ADMonitoring\server
 - `list` pokazuje miesiące i liczbę eventów, niczego nie zmienia.
 - `delete` pokazuje, co zniknie, i czeka na przepisanie liczby eventów. Bieżącego miesiąca nie usunie. **Usunięcia nie da się cofnąć.**
 - `policy` zmienia okresy; `never` oznacza „nigdy”.
+- `--files` dodane do każdego z tych poleceń dotyczy bazy plików. Domyślnie operacje na plikach trzymamy rok, bez archiwum.
 
 W panelu, w **Administracja > Retencja i usuwanie**, widać politykę, liczbę miesięcy po okresie i dziennik, w którym każde usunięcie zostaje na stałe.

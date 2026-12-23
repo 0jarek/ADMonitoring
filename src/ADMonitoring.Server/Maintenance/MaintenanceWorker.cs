@@ -30,6 +30,26 @@ public sealed class MaintenanceRunner(IMaintenanceStore store, ILogger<Maintenan
         : p is { ArchiveAfterMonths: { } a, DeleteAfterMonths: { } d } && a >= d ? throw new InvalidOperationException("archiwizacja musi następować przed usunięciem") : p;
 }
 
+/// <summary>Schemat i partycje bazy plików, w osobnej pętli: jej awaria nie wstrzymuje utrzymania głównej bazy.</summary>
+public sealed class FileMaintenanceWorker(IFileMaintenanceStore store, MaintenanceOptions o, ILogger<FileMaintenanceWorker> log) : BackgroundService
+{
+    protected override async Task ExecuteAsync(CancellationToken ct)
+    {
+        var ready = false;
+        for (var i = 0; !ct.IsCancellationRequested; i++)
+        {
+            var wait = TimeSpan.FromHours(1);
+            try
+            {
+                if (!ready) { await store.InitializeAsync(MaintenanceRunner.Validate(new(null, o.InitialFilesDeleteAfterMonths)), ct); ready = true; }
+                var now = DateTime.UtcNow; var m = new DateOnly(now.Year, now.Month, 1); await store.EnsurePartitionAsync(m, ct); await store.EnsurePartitionAsync(m.AddMonths(1), ct); i = 0;
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested) { wait = TimeSpan.FromSeconds(10); if (i % 30 == 0) log.LogError(ex, "Utrzymanie bazy plików: błąd, ponawiam co 10 s."); }
+            try { await Task.Delay(wait, ct); } catch (OperationCanceledException) { return; }
+        }
+    }
+}
+
 public sealed class MaintenanceWorker(MaintenanceRunner runner, IMaintenanceStore store, MaintenanceOptions o, ILogger<MaintenanceWorker> log) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken ct)

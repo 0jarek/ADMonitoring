@@ -186,7 +186,7 @@ public static class EventsApi
         return q;
     }
 
-    private static Cursor? ParseCursor(string? c) =>
+    internal static Cursor? ParseCursor(string? c) =>
         c?.Split('|') is [var t, var i] && DateTime.TryParse(t, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var time) && long.TryParse(i, out var id) ? new(time, id) : null;
 
     /// <summary>Dla zmian (nie logowań): sesja, z której je wykonano, a w niej adres źródłowy.</summary>
