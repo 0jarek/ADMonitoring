@@ -289,6 +289,7 @@ public static class BuiltinRules
             [new($"Usunięcie konta (4726), które utworzono (4720) najwyżej {c.Threshold} h wcześniej.", $"Deletion of an account (4726) created (4720) at most {c.Threshold} h earlier."),
              new("Reguła łączy dwa różne zdarzenia, czego reguła własna nie potrafi.", "The rule links two different events, which a custom rule cannot do.")]),
         "source_silent" => (null, null, [new($"Kontroler domeny nie przysłał żadnego eventu od {c.Threshold} minut, choć agent działa. Reguła patrzy na stan źródeł, nie na eventy.", $"A domain controller has sent no event for {c.Threshold} minutes while the agent works. The rule looks at source status, not events.")]),
+        "notify_failed" => (null, null, [new("Trzy kolejne nieudane próby wysłania na ten sam kanał. Najwyżej jeden alert dziennie na kanał; próby trwają dalej przez 24 godziny.", "Three consecutive failed attempts on the same channel. At most one alert per channel per day; retries continue for 24 hours.")]),
         "agent_problem" => (null, null, [new("Agent nie zgłasza się od 10 minut, zgubił eventy (nie było ich już na WEC) albo jego certyfikat wygasa w ciągu 30 dni. Reguła patrzy na stan agenta, nie na eventy.", "The agent has not reported for 10 minutes, lost events (they were no longer on WEC) or its certificate expires within 30 days. The rule looks at agent status, not events.")]),
         _ => (null, null, []),
     };

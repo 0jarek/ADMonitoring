@@ -150,7 +150,7 @@ public static class AdminApi
             var me = http.Access(); await store.SetSettingAsync(new("rule." + id, JsonSerializer.Serialize(c, Json.Options), me.Name, DateTime.UtcNow), ct);
             await store.AuditAsync(me.Sid, me.Name, http.Ip(), "rule_change", $"{r.Title.Pl}: {(c.Enabled ? "włączona" : "WYŁĄCZONA")}, próg {c.Threshold}, okno {c.Minutes}", ct); return Results.NoContent();
         });
-        g.MapDirectoryConfig();
+        g.MapDirectoryConfig(); g.MapNotify();
         g.MapGet("/audit", async (long? before, HttpContext http, IPanelStore store, CancellationToken ct) => { var l = await store.PanelAuditAsync(before, 200, ct); return http.En() ? l.Select(x => x with { Details = AuditText.En(x.Action, x.Details) }).ToList() : l; });
 
         // tylko podgląd: politykę zmienia i dane usuwa polecenie „purge” na serwerze

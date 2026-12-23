@@ -33,6 +33,7 @@ public static class AlertRules
         new("spn_added", "medium", new("SPN dodany do konta użytkownika", "SPN added to a user account"), new("Konto staje się celem Kerberoastingu.", "The account becomes a Kerberoasting target.")),
         new("task_on_dc", "medium", new("Zadanie harmonogramu na kontrolerze domeny", "Scheduled task on a domain controller"), new("Nowe zadanie utworzone przez użytkownika.", "A new task created by a user.")),
         new("source_silent", "high", new("Serwer przestał przesyłać eventy", "Server stopped sending events"), new("Od dłuższego czasu nie przyszedł żaden event z serwera.", "No event has arrived from the server for a long time."), new("Maks. minut ciszy", "Max silent minutes"), 60, 0),
+        new("notify_failed", "high", new("Powiadomienia nie wychodzą", "Notifications are not going out"), new("Kanał powiadomień nie działa po trzech próbach. Alerty są w panelu, ale nikt ich nie dostał tym kanałem.", "A notification channel failed three times. The alerts are in the panel, but nobody received them through this channel.")),
         new("agent_problem", "critical", new("Problem z agentem WEC", "WEC agent problem"), new("Agent nie zgłasza się, zgubił eventy albo jego certyfikat wygasa.", "The agent is not reporting, lost events or its certificate is expiring.")),
     ];
     public static RuleInfo Get(string id) => All.First(r => r.Id == id);

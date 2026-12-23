@@ -44,7 +44,7 @@ Niesprawdzone na żywo: archiwizacja i usuwanie na danych testowych (są za mło
 ## Znane ograniczenia
 - **Treść GPO:** widać, kto i kiedy zmienił zasadę, jej wersję i podlinkowanie, ale nie samo ustawienie. Leży ono w plikach SYSVOL, których agent nie czyta.
 - **Pliki i udziały** nie są obsługiwane.
-- **Powiadomienia:** alerty są tylko w panelu, bez e-maila, Teams i SIEM.
+- **Powiadomienia:** e-mail i syslog sprawdzono w labie na lokalnych odbiornikach, webhook w testach; nie sprawdzono na prawdziwym Teams, Slacku ani z STARTTLS, logowaniem do SMTP i syslogiem po TLS.
 - **Wydajność:** zestawienia liczą się przy każdym wejściu na surowych danych. W środowisku testowym jest ich kilkadziesiąt tysięcy; przy dziesiątkach milionów potrzebne będą tabele podsumowań. Tego nie testowano.
 - **Wykresy** powyżej 31 dni dzielą doby według UTC, nie czasu lokalnego. Nie obejmują archiwum.
 - **Archiwizacja** na czas kopiowania miesiąca wstrzymuje zapis nowych eventów (na SQL Serverze wszystkich, na PostgreSQL tylko z tego miesiąca). Agent trzyma je wtedy u siebie.
@@ -54,8 +54,7 @@ Niesprawdzone na żywo: archiwizacja i usuwanie na danych testowych (są za mło
 - **Reguły własne z progiem** liczą eventy od uruchomienia usługi panelu; seria rozciągnięta na restart może nie dać alertu. Reguły nie łączą różnych zdarzeń w kolejności i nie sprawdzają braku zdarzeń.
 
 ## Dalsze kroki
-1. Powiadomienia o alertach (e-mail, webhook, syslog).
-2. Treść zmian GPO przez porównanie raportów ustawień.
-3. Tabele podsumowań i test na dużym wolumenie.
-4. Cykliczne raporty i kopia zapasowa jako część instalacji.
-5. Podpisane pliki programu.
+1. Treść zmian GPO przez porównanie raportów ustawień.
+2. Tabele podsumowań i test na dużym wolumenie.
+3. Cykliczne raporty i kopia zapasowa jako część instalacji.
+4. Podpisane pliki programu.

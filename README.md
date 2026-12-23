@@ -2,7 +2,7 @@
 
 Audyt Active Directory na podstawie eventów zebranych przez Windows Event Collector (WEC). Agent na serwerze WEC rozkłada eventy na pola i przekazuje je do bazy. Panel WWW pokazuje, kto, co, kiedy i skąd zmienił, łączy zdarzenia ze sobą, śledzi konta po SID i zgłasza alerty.
 
-**Stan: wersja alfa 1.5 (POC)**, przetestowana w środowisku testowym: 5 domen w 3 lasach bez relacji zaufania, Server 2022 i 2025. Panel po polsku i angielsku. Nie jest gotowa do produkcji, zob. [znane ograniczenia](docs/projekt.md#znane-ograniczenia).
+**Stan: wersja alfa 1.6 (POC)**, przetestowana w środowisku testowym: 5 domen w 3 lasach bez relacji zaufania, Server 2022 i 2025. Panel po polsku i angielsku. Nie jest gotowa do produkcji, zob. [znane ograniczenia](docs/projekt.md#znane-ograniczenia).
 
 Jak to działa, na diagramach: [docs/architektura.md](docs/architektura.md).
 
@@ -22,7 +22,7 @@ W skrócie: dwa serwery (WEC z agentem i serwer aplikacji z bazą), jedno Enterp
 | | |
 |---|---|
 | [Jak to działa](docs/architektura.md) | diagramy: przepływ eventów, połączenia i konta, prawa w bazie, logowanie, usuwanie danych |
-| [Instrukcja panelu](docs/instrukcja.md) | co gdzie jest, ustawienia języka i daty, obsługa alertów, własne alerty (zmiana grupy, konta, OU, logowanie, z wybranego zdarzenia), kopiowanie eventów z anonimizacją, śledztwo, role, retencja |
+| [Instrukcja panelu](docs/instrukcja.md) | co gdzie jest, ustawienia języka i daty, obsługa alertów, powiadomienia, własne alerty (zmiana grupy, konta, OU, logowanie, z wybranego zdarzenia), kopiowanie eventów z anonimizacją, śledztwo, role, retencja |
 | [Wdrożenie](docs/instalacja.md) | wymagania, ruch sieciowy, konta i uprawnienia, instalacja krok po kroku, diagnostyka |
 | [Bezpieczeństwo](docs/bezpieczenstwo.md) | zasady kont, łącza, niezmienność, usuwanie danych, przed czym to **nie** chroni |
 | [Projekt](docs/projekt.md) | budowa, decyzje, ograniczenia, dalsze kroki |
@@ -35,7 +35,7 @@ W skrócie: dwa serwery (WEC z agentem i serwer aplikacji z bazą), jedno Enterp
 | `src/ADMonitoring.Core` | model eventu, parser XML, katalog obsługiwanych eventów, kontrakty bazy |
 | `src/ADMonitoring.Agent` | usługa na WEC: odczyt, kolejka, wysyłka, synchronizacja katalogu AD |
 | `src/ADMonitoring.Storage` | PostgreSQL i SQL Server |
-| `src/ADMonitoring.Server` | jeden program, trzy usługi: `ingest`, `panel`, `maintenance` |
+| `src/ADMonitoring.Server` | jeden program, trzy usługi: `ingest`, `panel`, `maintenance`, i polecenie `purge` |
 | `web` | panel (React, TypeScript) |
 | `deploy` | skrypty instalacyjne |
 | `tests` | testy |

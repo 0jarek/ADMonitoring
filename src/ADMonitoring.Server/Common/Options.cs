@@ -38,6 +38,8 @@ public sealed class PanelOptions
     public string? CertificateName { get; set; }
     /// <summary>Klucze szyfrujące ciasteczka; katalog dostępny tylko dla konta panelu.</summary>
     public string KeysDir { get; set; } = @"D:\ADMonitoring\panel-data\keys";
+    /// <summary>Adres panelu w powiadomieniach i raportach; pusty = https://nazwa z certyfikatu.</summary>
+    public string? PublicUrl { get; set; }
     public int SessionHours { get; set; } = 10;
     public int IdleMinutes { get; set; } = 60;
 }

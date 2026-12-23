@@ -280,12 +280,12 @@ public sealed class SqlPanelStore(DbDataSource main, DbDataSource? archive, ISql
             // atak trwa dalej po zamknięciu alertu: bez tego nikt by się o tym nie dowiedział; oznaczonych jako fałszywe nie ruszamy
             if (reopen && old.Status == "closed" && old.LastEvent < a.LastEvent)
             {
-                await X("UPDATE alerts SET status = 'open' WHERE id = @Id AND status = 'closed'", old, ct);
+                await X("UPDATE alerts SET status = 'open', opened_at = @now WHERE id = @id AND status = 'closed'", new { id = old.Id, now = a.UpdatedAt }, ct);
                 await X("INSERT INTO alert_notes (id, alert_id, author, status, note, created_at) VALUES (@id, @alert, 'ADMonitoring', 'open', @note, @now)", new { id = Guid.NewGuid().ToString("N"), alert = old.Id, note = "Nowe zdarzenia po zamknięciu alertu. / New events after the alert was closed.", now = a.UpdatedAt }, ct);
             }
             return false;
         }
-        await X("INSERT INTO alerts (id, dedupe_key, \"rule\", severity, domain, title, details, title_en, details_en, subject_sid, subject_name, first_event, last_event, event_count, query, status, assigned_to, created_at, updated_at) VALUES (@Id, @DedupeKey, @Rule, @Severity, @Domain, @Title, @Details, @TitleEn, @DetailsEn, @SubjectSid, @SubjectName, @FirstEvent, @LastEvent, @EventCount, @Query, @Status, @AssignedTo, @CreatedAt, @UpdatedAt)", a, ct);
+        await X("INSERT INTO alerts (id, dedupe_key, \"rule\", severity, domain, title, details, title_en, details_en, subject_sid, subject_name, first_event, last_event, event_count, query, status, assigned_to, created_at, updated_at, opened_at) VALUES (@Id, @DedupeKey, @Rule, @Severity, @Domain, @Title, @Details, @TitleEn, @DetailsEn, @SubjectSid, @SubjectName, @FirstEvent, @LastEvent, @EventCount, @Query, @Status, @AssignedTo, @CreatedAt, @UpdatedAt, @CreatedAt)", a, ct);
         return true;
     }
     public async Task UpdateAlertAsync(string id, string status, string? assignedTo, AlertNote note, CancellationToken ct)
@@ -296,6 +296,23 @@ public sealed class SqlPanelStore(DbDataSource main, DbDataSource? archive, ISql
         await tx.CommitAsync(ct);
     }
     public Task<IReadOnlyList<AlertNote>> AlertNotesAsync(string alertId, CancellationToken ct) => Q<AlertNote>("SELECT * FROM alert_notes WHERE alert_id = @alertId ORDER BY created_at", new { alertId }, ct);
+
+    public Task<IReadOnlyList<Alert>> AlertsToNotifyAsync(string channel, DateTime since, string[] severities, string[] rules, string[] domains, int limit, CancellationToken ct) =>
+        Q<Alert>($"SELECT a.* FROM alerts a WHERE a.opened_at >= @since AND a.status = 'open' AND {d.In("a.severity", "@severities")}{(rules.Length > 0 ? " AND " + d.In("a.\"rule\"", "@rules") : "")}{(domains.Length > 0 ? " AND " + d.In("a.domain", "@domains") : "")} AND NOT EXISTS (SELECT 1 FROM notifications n WHERE n.channel = @channel AND n.alert_id = a.id AND n.opened_at = a.opened_at AND n.status <> 'pending') ORDER BY a.opened_at, a.id{Page}",
+            new { channel, since = since.ToUniversalTime(), severities = d.List(severities), rules = d.List(rules), domains = d.List(domains), offset = 0, limit }, ct);
+    public async Task SaveNotificationsAsync(IReadOnlyCollection<Alert> alerts, string channel, string status, string? error, DateTime now, CancellationToken ct)
+    {
+        await using var c = await main.OpenConnectionAsync(ct); await using var tx = await c.BeginTransactionAsync(ct);
+        foreach (var a in alerts)
+        {
+            var p = new { id = a.Id, channel, opened = a.OpenedAt, status, error, now };
+            if (await c.ExecuteAsync(new CommandDefinition("UPDATE notifications SET status = @status, error = @error, attempts = attempts + 1, updated_at = @now WHERE channel = @channel AND alert_id = @id AND opened_at = @opened", p, tx, cancellationToken: ct)) == 0)
+                await c.ExecuteAsync(new CommandDefinition("INSERT INTO notifications (alert_id, channel, opened_at, status, attempts, error, updated_at) VALUES (@id, @channel, @opened, @status, 1, @error, @now)", p, tx, cancellationToken: ct));
+        }
+        await tx.CommitAsync(ct);
+    }
+    public Task ExpireNotificationsAsync(DateTime before, DateTime now, CancellationToken ct) => X("UPDATE notifications SET status = 'failed', updated_at = @now WHERE status = 'pending' AND opened_at < @before", new { before = before.ToUniversalTime(), now }, ct);
+    public Task<IReadOnlyList<ChannelState>> NotificationStateAsync(CancellationToken ct) => Q<ChannelState>("SELECT channel, status, CAST(count(*) AS bigint) AS count, max(updated_at) AS last, max(error) AS error FROM notifications GROUP BY channel, status", null, ct);
 
     public Task AuditAsync(string? userSid, string userName, string? ip, string action, string details, CancellationToken ct) =>
         X("INSERT INTO panel_audit (time, user_sid, user_name, ip, action, details) VALUES (@now, @userSid, @userName, @ip, @action, @details)", new { now = DateTime.UtcNow, userSid, userName, ip, action, details }, ct);

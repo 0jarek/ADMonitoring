@@ -119,6 +119,22 @@ Alert ma jeden z czterech statusów: **Nowy** → **W toku** → **Zamknięty** 
 
 Notatka nie jest obowiązkowa, ale zostaje w historii alertu razem z nazwą osoby i godziną. Alerty obsługuje rola Operator i wyższe; ✕ w prawym górnym rogu tylko zamyka panel ze szczegółami.
 
+## Powiadomienia
+**Administracja > Powiadomienia > Dodaj kanał**. Kanałów może być do 20, każdy z własnym progiem ważności, domenami, regułami i językiem.
+
+| Rodzaj | Co wysyła |
+|---|---|
+| E-mail | wiadomość przez Twój serwer SMTP: STARTTLS albo bez szyfrowania; bez logowania, z hasłem lub kontem usługi panelu. Port 465 (szyfrowanie od pierwszego bajtu) nie jest obsługiwany |
+| Teams, Slack lub webhook | karta na kanale albo JSON do własnego systemu, tylko po HTTPS. Do JSON można dodać klucz: nagłówek `X-ADMonitoring-Signature` to `sha256=` i HMAC-SHA256 z tekstu `<X-ADMonitoring-Timestamp>.<treść>` |
+| Syslog / SIEM | każdy alert jako osobny wpis RFC 5424 albo CEF, przez TLS, TCP lub UDP |
+
+- **Wyślij próbę** sprawdza ustawienia przed zapisaniem.
+- Wychodzą alerty utworzone po zapisaniu kanału oraz zamknięte alerty, które otworzyły się ponownie. Kolejne zdarzenia dopisane do tego samego alertu nie wysyłają nowej wiadomości.
+- Od 6 alertów naraz e-mail i webhook dostają jedną wiadomość z listą.
+- Gdy odbiorca nie odpowiada, panel ponawia przez 24 godziny, coraz rzadziej (najwyżej co 15 minut). Po trzeciej nieudanej próbie powstaje alert **Powiadomienia nie wychodzą**, który dostają pozostałe kanały. Warto więc mieć dwa.
+- Po awarii w trakcie wysyłki ta sama wiadomość może przyjść drugi raz. Przez UDP nie wiadomo, czy wpis dotarł.
+- Hasła i adresy webhooków panel szyfruje i nigdy ich nie pokazuje. Po zmianie serwera hasło trzeba wpisać ponownie.
+
 ## Wyszukiwanie
 - Pole u góry szuka kont, SID-ów, grup, komputerów, adresów i GPO.
 - W filtrach nazwa bez gwiazdki musi pasować w całości, `adm*` znajduje początek. Wielkość liter nie ma znaczenia.

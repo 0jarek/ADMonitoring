@@ -134,7 +134,11 @@ public sealed record Alert
     public string? TitleEn { get; init; } public string? DetailsEn { get; init; } public string? SubjectSid { get; init; } public string? SubjectName { get; init; }
     public DateTime FirstEvent { get; init; } public DateTime LastEvent { get; init; } public int EventCount { get; init; } public string Query { get; init; } = "{}";
     public string Status { get; init; } = "open"; public string? AssignedTo { get; init; } public DateTime CreatedAt { get; init; } public DateTime UpdatedAt { get; init; }
+    /// <summary>Kiedy alert ostatnio stał się nowy: utworzenie albo ponowne otwarcie.</summary>
+    public DateTime OpenedAt { get; init; }
 }
+/// <summary>Stan kanału powiadomień: ile wysłano, ile czeka, ostatni błąd.</summary>
+public sealed record ChannelState { public string Channel { get; init; } = ""; public string Status { get; init; } = ""; public long Count { get; init; } public DateTime Last { get; init; } public string? Error { get; init; } }
 public sealed record AlertNote { public string Id { get; init; } = ""; public string AlertId { get; init; } = ""; public string Author { get; init; } = ""; public string Status { get; init; } = ""; public string Note { get; init; } = ""; public DateTime CreatedAt { get; init; } }
 public sealed record PanelAuditRow { public long Id { get; init; } public DateTime Time { get; init; } public string? UserSid { get; init; } public string UserName { get; init; } = ""; public string? Ip { get; init; } public string Action { get; init; } = ""; public string Details { get; init; } = ""; }
 
@@ -180,6 +184,13 @@ public interface IPanelStore
     Task<bool> RaiseAlertAsync(Alert a, CancellationToken ct, bool reopen = true);
     Task UpdateAlertAsync(string id, string status, string? assignedTo, AlertNote note, CancellationToken ct);
     Task<IReadOnlyList<AlertNote>> AlertNotesAsync(string alertId, CancellationToken ct);
+
+    /// <summary>Nowe alerty (status open) otwarte od podanej chwili, których ten kanał jeszcze nie wysłał. Puste listy = bez ograniczenia.</summary>
+    Task<IReadOnlyList<Alert>> AlertsToNotifyAsync(string channel, DateTime since, string[] severities, string[] rules, string[] domains, int limit, CancellationToken ct);
+    Task SaveNotificationsAsync(IReadOnlyCollection<Alert> alerts, string channel, string status, string? error, DateTime now, CancellationToken ct);
+    /// <summary>Niewysłane alerty otwarte przed podaną chwilą uznaje za nieudane.</summary>
+    Task ExpireNotificationsAsync(DateTime before, DateTime now, CancellationToken ct);
+    Task<IReadOnlyList<ChannelState>> NotificationStateAsync(CancellationToken ct);
 
     Task AuditAsync(string? userSid, string userName, string? ip, string action, string details, CancellationToken ct);
     Task<IReadOnlyList<PanelAuditRow>> PanelAuditAsync(long? beforeId, int limit, CancellationToken ct);

@@ -4,6 +4,7 @@ import { api, qs, useApi, type Domain } from '../api';
 import { lang, tr } from '../i18n';
 import { auditActions, maintenanceOps, roleHelp, roles } from '../labels';
 import { useMe } from '../me';
+import { Notify } from './Notify';
 import { Rules } from './Rules';
 import { NL } from '../scope';
 import { Err, n, State, Time } from '../ui';
@@ -11,8 +12,8 @@ import { Err, n, State, Time } from '../ui';
 export function Admin() {
   const { tab = 'dostep' } = useParams(); const me = useMe(); if (!me.isAdmin) return <div className="err">{tr('Ta część jest dla administratorów panelu.', 'This part is for panel administrators.')}</div>;
   return <><div className="head"><h1>{tr('Administracja', 'Administration')}</h1></div>
-    <div className="tabs">{[['dostep', tr('Dostęp', 'Access')], ['reguly', tr('Reguły alertów', 'Alert rules')], ['katalog', tr('Katalog AD', 'AD directory')], ['retencja', tr('Retencja i usuwanie', 'Retention and deletion')], ['dziennik', tr('Dziennik panelu', 'Panel log')]].map(([k, l]) => <NL key={k} to={`/administracja/${k}`} className={tab === k ? 'on' : ''}>{l}</NL>)}</div>
-    {tab === 'reguly' ? <Rules /> : tab === 'katalog' ? <Directory /> : tab === 'retencja' ? <Retention /> : tab === 'dziennik' ? <Audit /> : <Access />}</>;
+    <div className="tabs">{[['dostep', tr('Dostęp', 'Access')], ['reguly', tr('Reguły alertów', 'Alert rules')], ['powiadomienia', tr('Powiadomienia', 'Notifications')], ['katalog', tr('Katalog AD', 'AD directory')], ['retencja', tr('Retencja i usuwanie', 'Retention and deletion')], ['dziennik', tr('Dziennik panelu', 'Panel log')]].map(([k, l]) => <NL key={k} to={`/administracja/${k}`} className={tab === k ? 'on' : ''}>{l}</NL>)}</div>
+    {tab === 'reguly' ? <Rules /> : tab === 'powiadomienia' ? <Notify /> : tab === 'katalog' ? <Directory /> : tab === 'retencja' ? <Retention /> : tab === 'dziennik' ? <Audit /> : <Access />}</>;
 }
 
 interface Assignment { id: string; groupSid: string; groupName: string; role: string; domains: string; createdBy: string; createdAt: string }

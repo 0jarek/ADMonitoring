@@ -50,6 +50,7 @@ flowchart LR
     WEC -- "8443 HTTPS" --> APP
     WEC -. "636 lub 389, opcjonalnie" .-> DCM
     USR -- "443 HTTPS" --> APP
+    APP -. "SMTP, HTTPS lub syslog, opcjonalnie" .-> OUT["Poczta, Teams, Slack,<br/>SIEM"]
     APP -- "389 LDAP, 88 Kerberos" --> DCU
     SRC -- "80 CRL" --> CA
     WEC -- "80 CRL" --> CA
@@ -68,6 +69,7 @@ Te połączenia trzeba dopuścić na zaporach między sieciami. Instalator sam o
 | `<SERWER>` (panel, utrzymanie) | kontrolery `<DOMENA_UŻ>` | TCP 389, TCP/UDP 88 | LDAP podpisany i szyfrowany przez Kerberos; Kerberos | członkostwo w grupach przy logowaniu i co 2 minuty, sprawdzanie hasła z formularza, sprawdzanie administratorów przed usunięciem danych | tak |
 | `<WEC>` (agent) | wskazany kontroler każdej `<DOMENA>` | TCP 636 (LDAPS) albo TCP 389 (StartTLS lub LDAP z podpisem) | LDAP | synchronizacja katalogu, domyślnie co godzinę | **nie**, [zob. niżej](#synchronizacja-katalogu-jest-opcjonalna) |
 | `<WEC>` (agent) | kontrolery `<DOMENA>` | TCP/UDP 88 | Kerberos | tylko przy logowaniu synchronizacji hasłem albo kontem usługi agenta | jw. |
+| `<SERWER>` (panel) | serwer poczty, webhook albo SIEM | port z ustawień kanału, zwykle TCP 587 lub 25, TCP 443, TCP 6514 (syslog TLS) albo TCP/UDP 514 | SMTP, HTTPS, syslog | powiadomienia o alertach | **nie** |
 | `<WEC>`, `<SERWER>`, kontrolery, stacje | `<CA>` | TCP 80 | HTTP | lista CRL (adres CDP z certyfikatu) przy sprawdzaniu certyfikatów | tak |
 
 ### LDAPS, StartTLS czy LDAP z podpisem
@@ -325,6 +327,9 @@ GPO dla użytkowników panelu: w Edge i Chrome `AuthServerAllowlist` = `<SERWER>
 ### 5.9 Synchronizacja katalogu w panelu (opcjonalnie)
 **Administracja > Katalog AD**, jako członek `ADMonitoring-Admins`. Dla każdej domeny podaj kontroler, sposób połączenia i sposób logowania, a potem zapisz. Agent pobiera ustawienia przy każdym przebiegu. Gdy synchronizacja jest wyłączona, co 5 minut sprawdza, czy ktoś ją włączył. Kolumna „Ostatnio” pokazuje ostatnią synchronizację każdej domeny.
 
+### 5.10 Powiadomienia (opcjonalnie)
+**Administracja > Powiadomienia**, jako członek `ADMonitoring-Admins`; opis w [instrukcji](instrukcja.md#powiadomienia). Odnośniki w wiadomościach prowadzą pod `https://<nazwa komputera>`. Jeśli panel ma inny adres, dopisz go do `server.json` jako `"Panel": { "PublicUrl": "https://<adres>" }` i uruchom usługę panelu ponownie.
+
 ## 6. Sprawdzenie
 1. Panel otwiera się pod `https://<SERWER>`, a „Zaloguj kontem Windows” wpuszcza członka grupy.
 2. **Zbieranie danych**: agent „działa”, kolejka 0, brakujących 0.
@@ -334,6 +339,8 @@ GPO dla użytkowników panelu: w Edge i Chrome `AuthServerAllowlist` = `<SERWER>
 ## 7. Aktualizacja
 `publish.sh`, potem ponownie `install-server.ps1` i `install-agent.ps1` z tymi samymi parametrami (`-Settings` można pominąć, plik zostaje). Schemat bazy aktualizuje usługa utrzymania; w tym czasie agent trzyma eventy u siebie i nic nie ginie.
 
+**Z 1.5 do 1.6:** dane po okresie retencji nie usuwają się już same, a w panelu nie ma wniosków o usunięcie. Żeby móc usuwać, uruchom raz [`haslo-czyszczenia.ps1`](#hasło-do-usuwania-danych). Wpis `FourEyes` w ustawieniach nic już nie robi, można go skasować.
+
 ## 8. Gdy coś nie działa
 Usługi piszą do dziennika Application, źródła `ADMonitoringAgent`, `ADMonitoringIngest`, `ADMonitoringPanel`, `ADMonitoringMaintenance`.
 
@@ -342,5 +349,6 @@ Usługi piszą do dziennika Application, źródła `ADMonitoringAgent`, `ADMonit
 | Usługi działają, API odpowiada 503 | baza nie działa albo `ADMonitoringMaintenance` nie założył jeszcze schematu |
 | Kolejka agenta rośnie | port 8443 (reguła wpuszcza tylko adres z `-AgentIp`), certyfikat agenta, `AllowedAgents` unieważniony certyfikat albo brak dostępu do CRL z `<SERWER>` lub `<WEC>` |
 | Synchronizacja domeny stoi | dziennik agenta podaje domenę, połączenie i sposób logowania. LDAPS/StartTLS: kontroler nie ma certyfikatu albo `<WEC>` mu nie ufa. Certyfikat: CA nie jest w NTAuth tego lasu albo numer seryjny w koncie się nie zgadza. Hasło: zmienione w AD albo wymieniono certyfikat `<WEC>` (wpisz hasło ponownie). Konto usługi: brak zaufania do `<DOMENA_WEC>` |
+| Powiadomienia czekają | **Administracja > Powiadomienia** pokazuje ostatni błąd kanału; **Wyślij próbę** sprawdza go od razu. Najczęściej zapora między `<SERWER>` a odbiorcą albo certyfikat odbiorcy, któremu `<SERWER>` nie ufa |
 | SSO odpowiada „wymaga Kerberosa” | wejście po adresie IP albo skróconej nazwie, brak SPN, brak `AuthServerAllowlist` |
 | Logowanie działa, ale „brak dostępu” | konto nie jest w `ADMonitoring` ani `ADMonitoring-Admins` |
