@@ -4,8 +4,14 @@ using Npgsql;
 
 namespace ADMonitoring.Tests;
 
-public sealed class PostgresStoreTests : StoreContract
+public sealed class PostgresStoreTests : StoreContract, IAsyncLifetime
 {
+    // pula połączeń żyje, dopóki nie zwolni się źródła; bez tego pełny przebieg zużywał wszystkie połączenia bazy
+    private readonly List<NpgsqlDataSource> _all = [];
+    private NpgsqlDataSource Open(string cs, string db, string role) { var d = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(cs) { Database = db, Username = "admon_" + role, MaxPoolSize = 10 }.ConnectionString); _all.Add(d); return d; }
+    public Task InitializeAsync() => Task.CompletedTask;
+    public async Task DisposeAsync() { foreach (var d in _all) await d.DisposeAsync(); }
+
     private static readonly SemaphoreSlim Roles = new(1);
     private static bool _roles;
     private readonly Dictionary<string, NpgsqlDataSource> _db = [];
@@ -18,7 +24,7 @@ public sealed class PostgresStoreTests : StoreContract
     protected override async Task<FileStores> CreateFiles()
     {
         var s = await Create(); var cs = Environment.GetEnvironmentVariable("ADMON_TEST_POSTGRES")!; await NewDb(cs, _name + "_fil");
-        foreach (var r in new[] { "owner", "ingest", "panel", "purge" }) _db["files-" + r] = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(cs) { Database = _name + "_fil", Username = "admon_" + r, MaxPoolSize = 10 }.ConnectionString);
+        foreach (var r in new[] { "owner", "ingest", "panel", "purge" }) _db["files-" + r] = Open(cs, _name + "_fil", r);
         var m = new PostgresFileMaintenanceStore(_db["files-owner"]); await m.InitializeAsync(new(null, 12), default); await m.InitializeAsync(new(null, 12), default);
         return new(s.Panel, new PostgresFileIngestStore(_db["files-ingest"]), PostgresDialect.CreateFileStore(_db["files-panel"]), new PostgresPurgeStore(_db["files-purge"], null));
     }
@@ -30,7 +36,7 @@ public sealed class PostgresStoreTests : StoreContract
         var name = $"t_{Guid.NewGuid():N}";
         foreach (var n in new[] { name, name + "_arc" }) await NewDb(cs!, n);
         _name = name;
-        NpgsqlDataSource Db(string role, string suffix = "") => NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(cs) { Database = name + suffix, Username = "admon_" + role, MaxPoolSize = 10 }.ConnectionString);
+        NpgsqlDataSource Db(string role, string suffix = "") => Open(cs!, name + suffix, role);
         foreach (var r in new[] { "owner", "ingest", "panel", "purge" }) _db[r] = Db(r);
         _db["archive"] = Db("owner", "_arc");
         var m = new PostgresMaintenanceStore(_db["owner"], Db("owner", "_arc")); await m.InitializeAsync(new(12, 24), default);

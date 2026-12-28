@@ -167,7 +167,7 @@ public abstract partial class StoreContract
         await s.Ingest.SaveStatusAsync(new() { Agent = "w", Version = "1", SentAt = now }, default); await s.Ingest.SaveStatusAsync(new() { Agent = "w", Version = "1", SentAt = now, Position = 7, CertificateExpires = now }, default);
         Assert.Equal(7, Assert.Single(await s.Panel.AgentsAsync(default)).Position);
         await s.Ingest.InsertAsync([E(1)], default); Assert.Equal(T0, Assert.Single(await s.Panel.SourcesAsync(default)).LastEventTime);
-        await s.Panel.AuditAsync("S", "u", "1.1.1.1", "x", "y", default); Assert.Single(await s.Panel.PanelAuditAsync(null, 10, default)); Assert.True(await s.Panel.IsReadyAsync(default)); Assert.True(await s.Ingest.IsReadyAsync(default));
+        await s.Panel.AuditAsync("S", "u", "1.1.1.1", "x", "y", default); Assert.Single(await s.Panel.PanelAuditAsync(null, 10, default), x => x.Action == "x"); Assert.True(await s.Panel.IsReadyAsync(default)); Assert.True(await s.Ingest.IsReadyAsync(default));
     }
 
     // ---------- retencja i usuwanie

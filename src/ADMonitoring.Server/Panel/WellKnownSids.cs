@@ -1,3 +1,5 @@
+using ADMonitoring.Core;
+
 namespace ADMonitoring.Server;
 
 public static class WellKnownSids
@@ -20,4 +22,10 @@ public static class WellKnownSids
     /// <summary>Grupy dające kontrolę nad domeną lub jej kontrolerami.</summary>
     public static bool IsPrivilegedGroup(string? sid, string? name) =>
         sid is not null && (BuiltinPrivileged.Contains(sid) || sid.StartsWith("S-1-5-21-", StringComparison.Ordinal) && DomainRids.Contains(sid[(sid.LastIndexOf('-') + 1)..])) || name is not null && PrivilegedNames.Contains(name);
+    /// <summary>Wszystkie takie grupy z katalogu, bez względu na jego wielkość.</summary>
+    public static async Task<List<DirectoryRow>> PrivilegedGroupsAsync(IPanelStore store, IReadOnlyCollection<string> domains, bool includeDeleted, CancellationToken ct) =>
+        [.. (await store.DirectoryAsync(new() { Domains = domains, Types = [DirectoryTypes.Group], Groups = new(BuiltinPrivileged, DomainRids, PrivilegedNames), IncludeDeleted = includeDeleted, Limit = int.MaxValue }, ct)).Where(g => IsPrivilegedGroup(g.Sid, g.SamName))];
+    /// <summary>SID-y do zapytania o zmiany: także grup usuniętych i wbudowanych, których nie ma w katalogu.</summary>
+    public static async Task<string[]> PrivilegedSidsAsync(IPanelStore store, IReadOnlyCollection<string> domains, CancellationToken ct) =>
+        [.. (await PrivilegedGroupsAsync(store, domains, true, ct)).Select(g => g.Sid).OfType<string>().Concat(BuiltinPrivileged).Distinct()];
 }

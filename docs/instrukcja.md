@@ -109,7 +109,7 @@ Warto wiedzieć:
 - Zapis, zmiana i usunięcie reguły trafiają do dziennika panelu. Usunięcie reguły nie usuwa alertów, które już utworzyła.
 
 ### Eksport i import
-**Eksportuj wszystkie** zapisuje reguły własne do jednego pliku JSON, a **Eksportuj** przy regule tylko tę jedną. **Importuj** wczytuje taki plik, także z innej instalacji. Najpierw pokazuje, co się stanie z każdą regułą, i nic nie zapisuje, dopóki nie potwierdzisz.
+**Eksportuj wszystkie** zapisuje reguły własne do jednego pliku JSON, a **Eksportuj** przy regule tylko tę jedną. **Importuj** wczytuje taki plik, także z innej instalacji. Najpierw pokazuje, co się stanie z każdą regułą, i nic nie zapisuje, dopóki nie potwierdzisz. Jeśli ktoś zmieni reguły po tym podglądzie, import niczego nie zapisze i pokaże nowy podgląd.
 
 - Gdy reguła o tym samym id albo nazwie już jest, wybierasz: zostawić obecną, zastąpić ją albo dodać kopię. Identyczne reguły są pomijane.
 - **Wczytaj jako wyłączone** pozwala najpierw sprawdzić reguły, np. w podglądzie z ostatnich 7 dni.
@@ -134,8 +134,8 @@ Notatka nie jest obowiązkowa, ale zostaje w historii alertu razem z nazwą osob
 ### Wiele alertów naraz
 Zaznacz alerty na liście albo wszystkie widoczne polem w nagłówku tabeli. Filtry ważności i reguły zawężają zaznaczenie, więc wszystkie alerty jednej reguły zamkniesz tak: wybierz regułę, zaznacz wszystkie, **Wyjaśnione, zamknij**. Wspólna notatka trafia do historii każdego z nich.
 
-- Lista pokazuje 500 najnowszych alertów, więc tyle można zmienić za jednym razem. Po zamknięciu pojawią się następne.
-- Alert, do którego po zaznaczeniu doszły nowe zdarzenia albo który ktoś zmienił, zostaje bez zmian, a panel podaje, ile takich było.
+- Filtry i liczniki obejmują wszystkie alerty. Lista ma strony po 500 i tyle można zmienić za jednym razem; zaznaczenie dotyczy tylko widocznej strony.
+- Alert, do którego po zaznaczeniu doszły nowe zdarzenia albo który ktoś zmienił, zostaje bez zmian, a panel podaje, ile takich było. Tak samo działa zamykanie pojedynczego alertu: panel pokaże wtedy jego aktualny stan. Wziąć alert i dopisać notatkę można mimo nowych zdarzeń.
 - Pola wyboru są tylko przy alertach z domen, w których masz rolę Operator lub wyższą.
 
 ## Treść zmian GPO
@@ -233,7 +233,7 @@ Progi są w **Administracja > Reguły**.
 - Uprawnienia administracyjne, konta ryzykowne, zasady haseł oraz stan alertów i agentów są **z chwili utworzenia raportu**, nie z końca okresu. Dlatego do przeglądów dostępu użyj raportu cyklicznego: powstaje zaraz po zakończeniu okresu.
 - Raport cykliczny powstaje po 6:00 czasu serwera, żeby spóźnione zdarzenia zdążyły dojść. Pierwszy obejmuje okres, który trwa w chwili zapisania. Po przestoju serwera panel nadrabia zaległe.
 - **Podpis**: otwórz raport z listy i wybierz „bez uwag” albo „z uwagami” (wtedy notatka jest obowiązkowa). Zapisuje się konto, czas i skrót SHA-256. Raportów i podpisów nie da się w panelu zmienić ani usunąć. Gdyby ktoś zmienił raport w bazie, skrót się nie zgodzi i panel go nie otworzy.
-- Wysyłka idzie przez kanał e-mail z Powiadomień. Domyślnie wiadomość ma tylko liczby i odnośnik; załącznik włącza się osobno, bo raport zawiera nazwy kont i ich uprawnienia.
+- Wysyłka idzie przez kanał e-mail z Powiadomień. **Wyłączenie kanału zatrzymuje tylko powiadomienia o alertach**; raporty nadal przez niego wychodzą. Żeby je zatrzymać, usuń wysyłkę z raportu cyklicznego. Zaległa wysyłka używa odbiorców i ustawienia załącznika z chwili wysłania, a nie z chwili utworzenia raportu. Domyślnie wiadomość ma tylko liczby i odnośnik; załącznik włącza się osobno, bo raport zawiera nazwy kont i ich uprawnienia.
 - Gotowy raport otworzy ten, kto ma rolę co najmniej Audytor we **wszystkich** domenach raportu. Role i dziennik panelu trafiają tylko do raportów utworzonych przez administratora albo harmonogram.
 
 ## Wyszukiwanie

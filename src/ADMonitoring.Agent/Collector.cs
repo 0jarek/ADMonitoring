@@ -46,7 +46,7 @@ public class Collector
                     break;      // dziennik mógł się w tym czasie zmienić, otwieramy go od nowa
                 }
                 Process(e);
-                if (_state.Position % 50_000 == 0 && Queue.IsFull) break;
+                if (Queue.IsFull) break;
             }
             // odtworzony dziennik zwraca eventy, ale z niższymi numerami: liczy się brak nowych, a nie pusty odczyt
             if (!advanced && _log.NewestLiveId() is { } newest && newest < _state.Position)
@@ -75,7 +75,7 @@ public class Collector
                 if (e.LocalId >= untilId) break;
                 if (e.LocalId != _state.Position + 1) Gap(e.LocalId, start == 0 && _state.Position == 0);
                 Process(e);
-                if (_state.Position % 50_000 == 0 && Queue.IsFull) return;
+                if (Queue.IsFull) return;
             }
         }
         if (_state.Position + 1 != untilId) Gap(untilId, start == 0 && _state.Position == 0);

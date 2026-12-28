@@ -13,7 +13,7 @@ public static class DirectoryApi
     /// <summary>Wszyscy, którzy mają dziś uprawnienia administracyjne, także przez grupy zagnieżdżone.</summary>
     public static async Task<List<PrivilegedMember>> PrivilegedAsync(IPanelStore store, IReadOnlyCollection<string> doms, CancellationToken ct)
     {
-        var groups = (await store.DirectoryAsync(new() { Domains = doms, Types = [DirectoryTypes.Group], Limit = 20_000 }, ct)).Where(x => WellKnownSids.IsPrivilegedGroup(x.Sid, x.SamName) && !(x.Sid ?? "").EndsWith("-516") && !(x.Sid ?? "").EndsWith("-517"));
+        var groups = (await WellKnownSids.PrivilegedGroupsAsync(store, doms, false, ct)).Where(x => !(x.Sid ?? "").EndsWith("-516") && !(x.Sid ?? "").EndsWith("-517"));
         var result = new List<PrivilegedMember>();
         foreach (var top in groups)
         {

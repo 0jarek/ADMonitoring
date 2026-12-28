@@ -107,8 +107,7 @@ public sealed class ReportBuilder(IPanelStore store, NameResolver names)
 
     private async Task<ReportTable> PrivilegedChanges(Ctx c, CancellationToken ct)
     {
-        var groups = await store.DirectoryAsync(new() { Domains = c.Domains, Types = [DirectoryTypes.Group], IncludeDeleted = true, Limit = 20_000 }, ct);
-        string[] sids = [.. groups.Where(g => WellKnownSids.IsPrivilegedGroup(g.Sid, g.SamName)).Select(g => g.Sid!).Concat(["S-1-5-32-544", "S-1-5-32-548", "S-1-5-32-549", "S-1-5-32-550", "S-1-5-32-551"]).Distinct()];
+        var sids = await WellKnownSids.PrivilegedSidsAsync(store, c.Domains, ct);
         return await Events(c, c.T("Zmiany w grupach uprzywilejowanych", "Changes to privileged groups"), c.T("Każde dodanie powinno mieć zatwierdzone zgłoszenie. Dodanie do grupy zagnieżdżonej w uprzywilejowanej jest w sekcji o wszystkich grupach.", "Every addition should have an approved request. Additions to a group nested in a privileged one are listed in the section on all groups."),
             new() { Domains = [], Actions = ["member_added", "member_removed", "group_deleted", "group_type_changed"], TargetSids = sids }, ct, e => e.Action == "member_added", c.T("dodane konta", "added accounts"));
     }

@@ -31,6 +31,7 @@ export interface Alert {
   id: string; rule: string; severity: string; domain: string; title: string; details: string; subjectSid: string | null; subjectName: string | null;
   firstEvent: string; lastEvent: string; eventCount: number; query: string; status: string; assignedTo: string | null; createdAt: string; updatedAt: string;
 }
+export interface AlertCount { rule: string; severity: string; count: number }
 export interface Rule { id: string; severity: string; title: string; description: string; thresholdLabel: string | null; defaultThreshold: number; defaultMinutes: number }
 export interface Agent { agent: string; version: string; sentAt: string; position: number; lastEventTime: string | null; queuedBatches: number; queuedBytes: number; missingEvents: number; rejectedEvents: number; certificateExpires: string | null }
 export interface Health { agents: Agent[]; sources: { computer: string; lastSeen: string; lastEventTime: string }[]; domains: Domain[] }

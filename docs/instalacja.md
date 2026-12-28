@@ -425,6 +425,8 @@ Kopia zapasowa i antywirus czytają wszystko. Ich odczyty pomija ustawienie w `D
 
 **Z 1.5 do 1.6:** dane po okresie retencji nie usuwają się już same, a w panelu nie ma wniosków o usunięcie. Żeby móc usuwać, uruchom raz [`haslo-czyszczenia.ps1`](#hasło-do-usuwania-danych). Wpis `FourEyes` w ustawieniach nic już nie robi, można go skasować.
 
+**Do 1.12.1:** zaktualizuj serwer. Agenty (AD i plików) mają tylko dokładniejsze pilnowanie limitu kolejki, więc można je zaktualizować później.
+
 **Do 1.12:** nowości są tylko w panelu, więc wystarczy zaktualizować serwer; baza się nie zmienia.
 
 **Do 1.11.1:** poprawka alertów masowych na plikach i reguł własnych z progiem: przy nadrabianiu zaległości mogły pominąć całą serię. Jeśli `purge` uruchamia zadanie albo zdalne narzędzie, dopisz [`--operator`](instrukcja.md#retencja-i-usuwanie).

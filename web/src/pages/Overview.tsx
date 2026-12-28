@@ -1,4 +1,4 @@
-import { qs, useApi, type Alert, type Bucket, type Health, type Top } from '../api';
+import { qs, useApi, type AlertCount, type Bucket, type Health, type Top } from '../api';
 import { lang, tr } from '../i18n';
 import { Bars, daily, TimeBars } from '../charts';
 import { EventTable } from '../events';
@@ -11,14 +11,14 @@ export const resultSeries = [{ key: 'success', label: tr('Udane', 'Successful'),
 
 export function Overview() {
   const s = useScope(); const d = daily(s.from, s.to); const changes = { ...s.params, category: changeCategories };
-  const alerts = useApi<Alert[]>('/alerts' + qs({ status: 'open', domain: s.domains }), 60); const health = useApi<Health>('/health', 60);
+  const counts = useApi<AlertCount[]>('/alerts/counts' + qs({ status: 'open', domain: s.domains }), 60); const health = useApi<Health>('/health', 60);
   const tl = useApi<Bucket[]>('/timeline' + qs({ ...changes, by: 'category', daily: d })); const fails = useApi<Bucket[]>('/timeline' + qs({ ...s.params, category: 'logon', success: false, by: 'success', daily: d }));
   const who = useApi<Top>('/top' + qs({ ...changes, by: 'actor', limit: 8, noMachines: true })); const locked = useApi<Top>('/top' + qs({ ...s.params, action: 'user_locked', by: 'target', limit: 8 })); const ips = useApi<Top>('/top' + qs({ ...s.params, category: 'logon', success: false, by: 'ip', limit: 8 }));
-  const bySev = (x: string) => alerts.data?.filter(a => a.severity === x).length ?? 0; const a = health.data?.agents[0]; const late = a && Date.now() - +new Date(a.sentAt) > 5 * 60e3;
+  const bySev = (x: string) => counts.data?.filter(a => a.severity === x).reduce((m, a) => m + a.count, 0) ?? 0; const a = health.data?.agents[0]; const late = a && Date.now() - +new Date(a.sentAt) > 5 * 60e3;
   return <>
     <div className="head"><h1>{tr('Przegląd', 'Overview')}</h1></div>
     <div className="figs">
-      {['critical', 'high', 'medium'].map(x => <L key={x} to={'/alerty' + qs({ severity: x })}><b>{alerts.data ? n(bySev(x)) : '…'}</b><span><Sev s={x} label={false} />{(lang === 'en' ? { critical: 'new critical', high: 'new high', medium: 'new medium' } : { critical: 'nowe krytyczne', high: 'nowe wysokie', medium: 'nowe średnie' } as Record<string, string>)[x] ?? severities[x]}</span></L>)}
+      {['critical', 'high', 'medium'].map(x => <L key={x} to={'/alerty' + qs({ severity: x })}><b>{counts.data ? n(bySev(x)) : '…'}</b><span><Sev s={x} label={false} />{(lang === 'en' ? { critical: 'new critical', high: 'new high', medium: 'new medium' } : { critical: 'nowe krytyczne', high: 'nowe wysokie', medium: 'nowe średnie' } as Record<string, string>)[x] ?? severities[x]}</span></L>)}
       <L to={'/zdarzenia' + qs({ action: 'member_added,member_removed', privileged: true })}><b><Count q={qs({ ...s.params, action: 'member_added,member_removed', privileged: true })} /></b><span>{tr('zmian w grupach uprzywilejowanych', 'privileged group changes')}</span></L>
       <L to={'/zdarzenia' + qs({ action: 'user_locked' })}><b><Count q={qs({ ...s.params, action: 'user_locked' })} /></b><span>{tr('blokad kont', 'account lockouts')}</span></L>
       <L to="/zbieranie"><b>{!health.data ? '…' : !a ? tr('Brak', 'None') : late ? tr('Cisza', 'Silent') : tr('Działa', 'Working')}</b><span>{a ? `${tr('zbieranie, sygnał', 'collection, signal')} ${ago(a.sentAt)}` : tr('agent się nie zgłosił', 'agent has not reported')}</span></L>

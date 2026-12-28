@@ -107,6 +107,18 @@ public sealed class CollectorTests : IDisposable
     }
 
     [Fact]
+    public void Queue_limit_stops_a_long_read_at_once_and_nothing_is_lost()
+    {
+        _log.Add(300); _log.Rotate(); _log.Add(300); var spool = NewSpool(max: 3000); var c = New(spool); var seen = new List<long>();
+        for (var i = 0; i < 500 && seen.Count < 600; i++)
+        {
+            Drain(c); var one = Directory.GetFiles(Path.Combine(_dir, "queue")).Max(f => new FileInfo(f).Length); Assert.InRange(spool.Size().Bytes, 1, 3000 + 2 * one);     // najwyżej jedna paczka ponad limit i reszta bufora
+            seen.AddRange(Queued()); foreach (var f in Directory.GetFiles(Path.Combine(_dir, "queue"))) if (i % 2 == 0) spool.Complete(f); else File.Delete(f);        // także pliki usunięte z zewnątrz
+        }
+        Assert.Equal(Range(1, 600), seen); Assert.Equal(0, c.State.Missing);
+    }
+
+    [Fact]
     public void Recreated_log_starts_over()
     {
         _log.Add(20); Drain(New(NewSpool()));

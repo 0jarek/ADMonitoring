@@ -103,6 +103,7 @@ public record DirectoryRow
 public sealed record DomainRow { public string Domain { get; init; } = ""; public string Netbios { get; init; } = ""; public string Sid { get; init; } = ""; public DateTime SyncedAt { get; init; } public int ObjectCount { get; init; } public string Data { get; init; } = "{}"; }
 public sealed record SourceRow(string Computer, DateTime LastSeen, DateTime LastEventTime);
 
+public sealed record GroupMatch(IReadOnlyCollection<string> Sids, IReadOnlyCollection<string> Rids, IReadOnlyCollection<string> Names);
 public sealed record DirectoryQuery
 {
     public required IReadOnlyCollection<string> Domains { get; init; }
@@ -112,6 +113,8 @@ public sealed record DirectoryQuery
     public string? Preset { get; init; }
     public int Days { get; init; } = 90;
     public bool IncludeDeleted { get; init; }
+    /// <summary>Tylko grupy o tych SID-ach, końcówkach SID domenowego albo nazwach. Warunek jest w bazie, więc limit wierszy ich nie ukryje.</summary>
+    public GroupMatch? Groups { get; init; }
     public int Limit { get; init; } = 500;
     public int Offset { get; init; }
 }
@@ -155,6 +158,11 @@ public sealed record PanelAuditRow { public long Id { get; init; } public DateTi
 /// <summary>Wpis do dziennika panelu, zapisywany razem ze zmianą, której dotyczy.</summary>
 public sealed record AuditEntry(string? UserSid, string UserName, string? Ip, string Action, string Details);
 
+/// <summary>Nowa wartość i ta, którą widział zapisujący; null, gdy ustawienia nie było.</summary>
+public sealed record SettingChange(Setting New, Setting? Old);
+public sealed record AlertChange(Alert Alert, bool SameEvents);
+public sealed record AlertCount { public string Rule { get; init; } = ""; public string Severity { get; init; } = ""; public long Count { get; init; } }
+
 public interface IPanelStore
 {
     Task<bool> IsReadyAsync(CancellationToken ct);
@@ -188,20 +196,21 @@ public interface IPanelStore
     Task<bool> DeleteAssignmentAsync(string id, CancellationToken ct);
     Task<IReadOnlyList<Setting>> SettingsAsync(CancellationToken ct);
     Task SetSettingAsync(Setting s, CancellationToken ct);
-    /// <summary>Kilka ustawień i wpisy o nich w jednej transakcji: wszystko albo nic.</summary>
-    Task SetSettingsAsync(IReadOnlyCollection<Setting> settings, IReadOnlyCollection<AuditEntry> audit, CancellationToken ct);
+    /// <summary>Kilka ustawień i wpisy o nich w jednej transakcji: wszystko albo nic. false: któreś zmieniło się od odczytu (Old) i nic nie zapisano.</summary>
+    Task<bool> SetSettingsAsync(IReadOnlyCollection<SettingChange> changes, IReadOnlyCollection<AuditEntry> audit, CancellationToken ct);
     Task<IReadOnlyList<SavedSearch>> SavedSearchesAsync(string ownerSid, CancellationToken ct);
     Task AddSavedSearchAsync(SavedSearch s, CancellationToken ct);
     Task<bool> DeleteSavedSearchAsync(string id, string ownerSid, CancellationToken ct);
 
-    Task<IReadOnlyList<Alert>> AlertsAsync(IReadOnlyCollection<string> domains, string? status, DateTime? from, int limit, CancellationToken ct);
+    Task<IReadOnlyList<Alert>> AlertsAsync(IReadOnlyCollection<string> domains, string? status, DateTime? from, int limit, CancellationToken ct, string? severity = null, string? rule = null, int offset = 0);
+    /// <summary>Ile alertów jest w każdej regule i ważności, bez limitu listy.</summary>
+    Task<IReadOnlyList<AlertCount>> AlertCountsAsync(IReadOnlyCollection<string> domains, string? status, DateTime? from, CancellationToken ct);
     Task<Alert?> AlertAsync(string id, CancellationToken ct);
     /// <summary>Nowy alert albo dopisanie do istniejącego z tym samym kluczem. true = nowy. reopen: nowsze zdarzenia otwierają alert już zamknięty.</summary>
     Task<bool> RaiseAlertAsync(Alert a, CancellationToken ct, bool reopen = true);
-    Task UpdateAlertAsync(string id, string status, string? assignedTo, AlertNote note, CancellationToken ct);
     Task<IReadOnlyList<Alert>> AlertsByIdAsync(IReadOnlyCollection<string> ids, CancellationToken ct);
-    /// <summary>Ta sama zmiana dla wielu alertów w jednej transakcji, razem z wpisem w dzienniku. Alert zmieniony od odczytu (inny status albo nowsze zdarzenia) zostaje bez zmian; dla stateRules (alerty o stanie) liczy się sam status. Zwraca zmienione.</summary>
-    Task<IReadOnlyList<Alert>> UpdateAlertsAsync(IReadOnlyCollection<Alert> seen, IReadOnlyCollection<string> stateRules, string status, string author, string note, DateTime now, Func<IReadOnlyList<Alert>, AuditEntry> audit, CancellationToken ct);
+    /// <summary>Ta sama zmiana dla podanych alertów w jednej transakcji, razem z wpisem w dzienniku. Alert zmieniony od odczytu zostaje bez zmian: liczy się status, a przy SameEvents także czas i liczba zdarzeń. Zwraca zmienione.</summary>
+    Task<IReadOnlyList<Alert>> UpdateAlertsAsync(IReadOnlyCollection<AlertChange> seen, string status, string author, string note, DateTime now, Func<IReadOnlyList<Alert>, AuditEntry> audit, CancellationToken ct);
     Task<IReadOnlyList<AlertNote>> AlertNotesAsync(string alertId, CancellationToken ct);
 
     /// <summary>Nowe alerty (status open) otwarte od podanej chwili, których ten kanał jeszcze nie wysłał. Puste listy = bez ograniczenia.</summary>

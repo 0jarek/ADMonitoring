@@ -30,7 +30,7 @@ public sealed record ImportItem(string Name, string State, string Action, Custom
 public static partial class RuleFile
 {
     public const string Format = "admonitoring-rules";
-    public const int Version = 1, MaxRules = 500;
+    public const int Version = 1, MaxRules = 5000;
     public static readonly string[] Modes = ["skip", "replace", "copy"];
     // literówka w nazwie pola poszerzyłaby regułę bez słowa ostrzeżenia, więc nieznane i powtórzone pola są błędem
     private static readonly JsonSerializerOptions Strict = new(Json.Options) { UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow, AllowDuplicateProperties = false, WriteIndented = true };
@@ -79,6 +79,10 @@ public static partial class RuleFile
         return (null, items);
     }
 
+    /// <summary>Skrót pliku, opcji i wszystkich reguł w chwili podglądu. Zmiana czegokolwiek z nich wymaga nowego podglądu.</summary>
+    public static string Token(IEnumerable<Setting> settings, string file, string mode, bool disabled) => Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(
+        JsonSerializer.Serialize(new { file, mode, disabled, rules = settings.Where(s => s.Key.StartsWith(CustomRules.Prefix, StringComparison.Ordinal)).OrderBy(s => s.Key, StringComparer.Ordinal).Select(s => new { s.Key, s.Value, s.UpdatedAt }) }))));
+    public static readonly Txt Outdated = new("Reguły albo opcje zmieniły się od podglądu. Nic nie zapisano; sprawdź odświeżony podgląd i potwierdź ponownie.", "The rules or options changed since the preview. Nothing was saved; check the refreshed preview and confirm again.");
     public static string NewId() => "c-" + Guid.NewGuid().ToString("N")[..10];
     private static bool Same(CustomRule a, CustomRule b) { static string S(CustomRule r) => JsonSerializer.Serialize(RuleEntry.From(r) with { Id = null }, Json.Options); return S(a) == S(b); }
     private static string Free(string name, HashSet<string> names) { for (var i = 2; ; i++) { var s = $" ({i})"; var n = name[..Math.Min(name.Length, 120 - s.Length)] + s; if (names.Add(n)) return n; } }

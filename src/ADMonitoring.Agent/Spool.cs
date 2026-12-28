@@ -13,7 +13,7 @@ public sealed class Spool
 {
     private readonly string _queue, _rejected, _state, _count;
     private readonly long _maxBytes;
-    private long _seq;
+    private long _seq, _bytes;
 
     /// <summary>Ile eventów było w paczkach, których serwer nie przyjął. Zapisane na dysku, więc restart tego nie zeruje.</summary>
     public long RejectedEvents { get; private set; }
@@ -28,6 +28,7 @@ public sealed class Spool
         if (File.Exists(_count)) RejectedEvents = JsonSerializer.Deserialize<long>(File.ReadAllBytes(_count));
         foreach (var t in Directory.EnumerateFiles(_queue, "*.tmp")) File.Delete(t);
         _seq = Files().Select(f => long.Parse(Path.GetFileName(f).AsSpan(0, 12))).DefaultIfEmpty(0).Max();
+        _bytes = Size().Bytes;
     }
 
     public AgentState LoadState() =>
@@ -35,7 +36,7 @@ public sealed class Spool
 
     public void SaveState(AgentState s) => WriteAtomic(_state, JsonSerializer.SerializeToUtf8Bytes(s, Json.Options));
 
-    public void Enqueue<T>(T batch) => WriteAtomic(Path.Combine(_queue, $"{++_seq:D12}.json.gz"), Json.Pack(batch));
+    public void Enqueue<T>(T batch) { var b = Json.Pack(batch); WriteAtomic(Path.Combine(_queue, $"{++_seq:D12}.json.gz"), b); Interlocked.Add(ref _bytes, b.Length); }
 
     /// <summary>Stan z dodatkową treścią (operacje w trakcie składania), zapisany jednym plikiem, żeby zawsze pasował do pozycji.</summary>
     public (AgentState State, byte[]? Extra) LoadFull()
@@ -50,14 +51,22 @@ public sealed class Spool
     public (int Count, long Bytes) Size() { var f = Files().Select(Length).OfType<long>().ToList(); return (f.Count, f.Sum()); }
     // druga pętla mogła właśnie usunąć plik po wysłaniu
     private static long? Length(string f) { try { return new FileInfo(f).Length; } catch (FileNotFoundException) { return null; } }
-    public bool IsFull => Size().Bytes >= _maxBytes;
+    /// <summary>Licznik w pamięci, bo pytamy po każdym evencie. Katalog liczymy dopiero, gdy wygląda na pełny: pliki mógł usunąć ktoś z zewnątrz.</summary>
+    public bool IsFull
+    {
+        get
+        {
+            if (Interlocked.Read(ref _bytes) < _maxBytes) return false;
+            var real = Size().Bytes; Interlocked.Exchange(ref _bytes, real); return real >= _maxBytes;
+        }
+    }
 
-    public static void Complete(string file) => File.Delete(file);
+    public void Complete(string file) { var n = Length(file) ?? 0; File.Delete(file); Interlocked.Add(ref _bytes, -n); }
     /// <summary>Paczka, której serwer nie może przyjąć: odkładamy ją, żeby nie blokowała następnych.</summary>
     public void Reject(string file)
     {
         long n; try { n = Json.Unpack<JsonElement>(File.ReadAllBytes(file)).GetProperty("events").GetArrayLength(); } catch (Exception ex) when (ex is JsonException or InvalidDataException or KeyNotFoundException or InvalidOperationException) { n = 1; }
-        File.Move(file, Unique(Path.GetFileName(file)));
+        var size = Length(file) ?? 0; File.Move(file, Unique(Path.GetFileName(file))); Interlocked.Add(ref _bytes, -size);
         RejectedEvents += n; WriteAtomic(_count, JsonSerializer.SerializeToUtf8Bytes(RejectedEvents));
     }
     public void RejectEvent(long localId, string xml) => File.WriteAllText(Unique($"event-{localId}.xml"), xml);

@@ -1,7 +1,7 @@
 import { StrictMode, useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Route, Routes, useLocation } from 'react-router-dom';
-import { api, ApiError, qs, setSignedOut, useApi, type Alert, type DirRow, type Domain, type Me } from './api';
+import { api, ApiError, qs, setSignedOut, useApi, type AlertCount, type DirRow, type Domain, type Me } from './api';
 import { dateFormat, dateFormats, lang, setPref, timeFormat, timeFormats, tr } from './i18n';
 import { types } from './labels';
 import { MeContext, useMe } from './me';
@@ -81,11 +81,11 @@ function Settings({ onClose }: { onClose: () => void }) {
 }
 
 function Shell({ me, onOut }: { me: Me; onOut: () => void }) {
-  const [settings, setSettings] = useState(false); const { data: alerts } = useApi<Alert[]>('/alerts?status=open', 60); const { data: domains } = useApi<Domain[]>('/domains'); const loc = useLocation();
+  const [settings, setSettings] = useState(false); const { data: counts } = useApi<AlertCount[]>('/alerts/counts?status=open', 60); const fresh = counts?.reduce((m, c) => m + c.count, 0) ?? 0; const { data: domains } = useApi<Domain[]>('/domains'); const loc = useLocation();
   useEffect(() => { scrollTo(0, 0); }, [loc.pathname]);
   return <MeContext.Provider value={me}><div className="app">
     <div className="side"><L className="brand" to="/"><img src="/icon.svg" alt="" />ADMonitoring</L>
-      <nav><NL to="/" end>{tr('Przegląd', 'Overview')}</NL><NL to="/alerty">{tr('Alerty', 'Alerts')}{!!alerts?.length && <span className="count">{alerts.length >= 500 ? '500+' : alerts.length}</span>}</NL><NL to="/zdarzenia">{tr('Zdarzenia', 'Events')}</NL><NL to="/logowania">{tr('Logowania', 'Logons')}</NL><div className="sep" />
+      <nav><NL to="/" end>{tr('Przegląd', 'Overview')}</NL><NL to="/alerty">{tr('Alerty', 'Alerts')}{fresh > 0 && <span className="count">{fresh}</span>}</NL><NL to="/zdarzenia">{tr('Zdarzenia', 'Events')}</NL><NL to="/logowania">{tr('Logowania', 'Logons')}</NL><div className="sep" />
         <NL to="/tozsamosci">{tr('Konta i grupy', 'Accounts and groups')}</NL><NL to="/gpo">{tr('Zasady grupy', 'Group Policy')}</NL><NL to="/certyfikaty">{tr('Certyfikaty', 'Certificates')}</NL><NL to="/pliki">{tr('Pliki', 'Files')}</NL><NL to="/raporty">{tr('Raporty', 'Reports')}</NL><div className="sep" /><NL to="/zbieranie">{tr('Zbieranie danych', 'Data collection')}</NL>{me.isAdmin && <NL to="/administracja">{tr('Administracja', 'Administration')}</NL>}</nav>
       <div className="who"><b title={me.sid}>{me.displayName}</b><button className="btn link small" style={{ justifySelf: 'start' }} onClick={() => setSettings(true)}>{tr('Ustawienia', 'Settings')}</button><button className="btn link small" style={{ justifySelf: 'start' }} onClick={() => void api('/auth/logout', 'POST').finally(() => { try { localStorage.setItem('sso', '0'); } catch { /* */ } onOut(); })}>{tr('Wyloguj', 'Sign out')}</button><span className="muted small">{tr('wersja alfa', 'alpha version')} {me.version}</span></div></div>
     <div><div className="top"><Find /><ScopeBar domains={domains?.map(d => d.domain) ?? []} /></div>

@@ -178,11 +178,7 @@ public static class EventsApi
     internal static async Task<EventQuery> Expand(EventFilter f, UserAccess a, IPanelStore store, CancellationToken ct, int level = 1)
     {
         var q = f.ToQuery(a, level);
-        if (f.Privileged == true)
-        {
-            var groups = await store.DirectoryAsync(new() { Domains = q.Domains, Types = [DirectoryTypes.Group], IncludeDeleted = true, Limit = 20_000 }, ct);
-            q = q with { TargetSids = [.. groups.Where(g => WellKnownSids.IsPrivilegedGroup(g.Sid, g.SamName)).Select(g => g.Sid!).Concat(["S-1-5-32-544", "S-1-5-32-548", "S-1-5-32-549", "S-1-5-32-550", "S-1-5-32-551"]).Distinct()] };
-        }
+        if (f.Privileged == true) q = q with { TargetSids = await WellKnownSids.PrivilegedSidsAsync(store, q.Domains, ct) };
         return q;
     }
 

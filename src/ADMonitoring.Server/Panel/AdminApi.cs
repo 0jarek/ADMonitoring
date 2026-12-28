@@ -3,11 +3,13 @@ using ADMonitoring.Core;
 
 namespace ADMonitoring.Server;
 
-public sealed record AlertUpdate(string Status, string? AssignedTo, string? Note);
+/// <summary>Seen: stan alertu, na który patrzył użytkownik.</summary>
+public sealed record AlertUpdate(string Status, string? Note, SeenAlert? Seen);
 /// <summary>Alert w stanie, w jakim użytkownik widział go na liście.</summary>
-public sealed record SeenAlert(string Id, string Status, DateTime LastEvent);
+public sealed record SeenAlert(string Id, string Status, DateTime LastEvent, int EventCount);
 public sealed record BulkAlertUpdate(SeenAlert[] Alerts, string Status, string? Note);
-public sealed record RuleImport(string File, string Mode, bool Disabled, bool Apply);
+/// <summary>Token z podglądu; bez niego import tylko pokazuje, co się stanie.</summary>
+public sealed record RuleImport(string File, string Mode, bool Disabled, string? Token);
 public sealed record AssignmentInput(string GroupSid, string Role, string[]? Domains);
 public sealed record SearchInput(string Name, string Query, bool Shared);
 
@@ -16,13 +18,17 @@ public static class AdminApi
     /// <summary>Alert w języku panelu; starsze alerty mają tylko polski tekst.</summary>
     private static Alert In(this Alert a, bool en) => !en ? a : a.TitleEn is not null ? a with { Title = a.TitleEn, Details = a.DetailsEn ?? a.Details } : a with { Title = LegacyAlerts.Title(a.Title), Details = LegacyAlerts.Details(a.Details) };
 
+    private static IReadOnlyCollection<string> Doms(HttpContext http, string? domain) { var mine = http.Access().Domains(1); return string.IsNullOrEmpty(domain) ? mine : [.. mine.Intersect(domain.Split(','), StringComparer.OrdinalIgnoreCase)]; }
+    private static string? None(string? s) => string.IsNullOrEmpty(s) ? null : s;
+    private static DateTime? Since(int? days) => days is { } n ? DateTime.UtcNow.AddDays(-Math.Clamp(n, 1, 3650)) : null;
+
     public static void MapAlerts(this RouteGroupBuilder g)
     {
-        g.MapGet("/alerts", async (HttpContext http, IPanelStore store, string? status, int? days, string? domain, CancellationToken ct) =>
+        g.MapGet("/alerts", async (HttpContext http, IPanelStore store, string? status, int? days, string? domain, string? severity, string? rule, int? offset, CancellationToken ct) =>
         {
-            var mine = http.Access().Domains(1); IReadOnlyCollection<string> d = string.IsNullOrEmpty(domain) ? mine : [.. mine.Intersect(domain.Split(','), StringComparer.OrdinalIgnoreCase)];
-            var en = http.En(); return Results.Ok((await store.AlertsAsync(d, string.IsNullOrEmpty(status) ? null : status, days is { } n ? DateTime.UtcNow.AddDays(-Math.Clamp(n, 1, 3650)) : null, 500, ct)).Select(a => a.In(en)));
+            var en = http.En(); return Results.Ok((await store.AlertsAsync(Doms(http, domain), None(status), Since(days), 500, ct, None(severity), None(rule), Math.Clamp(offset ?? 0, 0, 1_000_000))).Select(a => a.In(en)));
         });
+        g.MapGet("/alerts/counts", async (HttpContext http, IPanelStore store, string? status, int? days, string? domain, CancellationToken ct) => Results.Ok(await store.AlertCountsAsync(Doms(http, domain), None(status), Since(days), ct)));
         // nazwy reguł własnych do filtrów na liście alertów
         g.MapGet("/rule-names", async (IPanelStore store, CancellationToken ct) => (await CustomRules.AllAsync(store, ct)).ToDictionary(r => r.Id, r => r.Name));
         g.MapGet("/alerts/{id}", async (string id, HttpContext http, IPanelStore store, CancellationToken ct) =>
@@ -32,12 +38,9 @@ public static class AdminApi
             var me = http.Access();
             if (await store.AlertAsync(id, ct) is not { } a || !me.Can(a.Domain, 1)) return Results.NotFound();
             if (!me.Can(a.Domain, 3)) return Results.StatusCode(403);
-            if (u.Status is not ("open" or "in_progress" or "closed" or "false_positive") || (u.Note?.Length ?? 0) > 2000) return Results.BadRequest();
-            // „Zajmę się tym” (przejście do W toku) przypisuje alert klikającemu; kolejne notatki nie zmieniają przypisania
-            var who = u.Status == "open" ? null : u.Status == "in_progress" && a.Status != "in_progress" ? me.Name : u.AssignedTo ?? a.AssignedTo ?? me.Name;
-            await store.UpdateAlertAsync(id, u.Status, who, new() { Id = Guid.NewGuid().ToString("N"), AlertId = id, Author = me.Name, Status = u.Status, Note = u.Note?.Trim() ?? "", CreatedAt = DateTime.UtcNow }, ct);
-            await store.AuditAsync(me.Sid, me.Name, http.Ip(), "alert_update", $"{a.Title}: {u.Status}", ct);
-            return Results.NoContent();
+            if (u.Status is not ("open" or "in_progress" or "closed" or "false_positive") || (u.Note?.Length ?? 0) > 2000 || u.Seen is not { Status: not null } seen) return Results.BadRequest();
+            var done = Unchanged(a, seen, u.Status) ? await store.UpdateAlertsAsync([Change(a, u.Status)], u.Status, me.Name, u.Note?.Trim() ?? "", DateTime.UtcNow, _ => new(me.Sid, me.Name, http.Ip(), "alert_update", $"{a.Title}: {u.Status}"), ct) : [];
+            return done.Count > 0 ? Results.NoContent() : http.Error(409, new("Alert zmienił się, odkąd go otwarto: doszły zdarzenia albo ktoś zmienił status. Nic nie zapisano. Poniżej jest aktualny stan.", "The alert changed since you opened it: new events arrived or someone changed its status. Nothing was saved. The current state is shown below."));
         });
         g.MapPost("/alerts/bulk", async (BulkAlertUpdate u, HttpContext http, IPanelStore store, CancellationToken ct) =>
         {
@@ -46,13 +49,16 @@ public static class AdminApi
         });
     }
 
+    /// <summary>Wzięcie alertu i notatka niczego nie ukrywają, więc nowe zdarzenia im nie przeszkadzają. Alerty o stanie mają czas przesuwany zegarem.</summary>
+    private static AlertChange Change(Alert a, string to) => new(a, to is "closed" or "false_positive" && !AlertRules.States.Contains(a.Rule));
+    internal static bool Unchanged(Alert a, SeenAlert seen, string to) => a.Status == seen.Status && (!Change(a, to).SameEvents || a.LastEvent == seen.LastEvent.ToUniversalTime() && a.EventCount == seen.EventCount);
     /// <summary>Jedna zmiana dla wielu zaznaczonych alertów. Zwraca liczbę zmienionych; reszta zmieniła się od odczytu listy albo brak do niej prawa.</summary>
     public static async Task<int> BulkAsync(BulkAlertUpdate u, UserAccess me, string? ip, IPanelStore store, CancellationToken ct)
     {
         var seen = u.Alerts.DistinctBy(a => a.Id).ToDictionary(a => a.Id);
         // zamknięcie alertu, do którego doszły nowe zdarzenia, ukryłoby coś, czego nikt nie widział
-        var ok = (await store.AlertsByIdAsync(seen.Keys, ct)).Where(a => me.Can(a.Domain, 3) && a.Status != u.Status && a.Status == seen[a.Id].Status && (AlertRules.States.Contains(a.Rule) || a.LastEvent == seen[a.Id].LastEvent.ToUniversalTime())).ToList();
-        return (await store.UpdateAlertsAsync(ok, AlertRules.States, u.Status, me.Name, u.Note?.Trim() ?? "", DateTime.UtcNow, done => new(me.Sid, me.Name, ip, "alert_bulk", $"{u.Status}: {done.Count} ({string.Join(", ", done.GroupBy(a => a.Rule).OrderByDescending(x => x.Count()).ThenBy(x => x.Key).Select(x => $"{x.Key} {x.Count()}"))})"), ct)).Count;
+        var ok = (await store.AlertsByIdAsync(seen.Keys, ct)).Where(a => me.Can(a.Domain, 3) && a.Status != u.Status && Unchanged(a, seen[a.Id], u.Status)).Select(a => Change(a, u.Status)).ToList();
+        return (await store.UpdateAlertsAsync(ok, u.Status, me.Name, u.Note?.Trim() ?? "", DateTime.UtcNow, done => new(me.Sid, me.Name, ip, "alert_bulk", $"{u.Status}: {done.Count} ({string.Join(", ", done.GroupBy(a => a.Rule).OrderByDescending(x => x.Count()).ThenBy(x => x.Key).Select(x => $"{x.Key} {x.Count()}"))})"), ct)).Count;
     }
 
     public static void MapSearches(this RouteGroupBuilder g)
@@ -67,6 +73,8 @@ public static class AdminApi
         g.MapDelete("/searches/{id}", async (string id, HttpContext http, IPanelStore store, CancellationToken ct) => await store.DeleteSavedSearchAsync(id, http.Access().Sid, ct) ? Results.NoContent() : Results.NotFound());
     }
 
+    private static readonly Txt Changed = new("Reguły zmieniły się w międzyczasie. Nic nie zapisano. Odśwież stronę i spróbuj ponownie.", "The rules changed in the meantime. Nothing was saved. Refresh the page and try again.");
+    private static SettingChange RuleChange(IReadOnlyList<Setting> all, string id, string value, string by, DateTime now) => new(new(CustomRules.Prefix + id, value, by, now), all.FirstOrDefault(s => s.Key == CustomRules.Prefix + id));
     private static string SaveText(CustomRule r) => $"{r.Name}: {(r.Enabled ? "włączona" : "WYŁĄCZONA")}, {r.Severity}";
 
     public static void MapAdmin(this RouteGroupBuilder root)
@@ -117,19 +125,21 @@ public static class AdminApi
         g.MapPost("/rules/custom", async (CustomRule r, HttpContext http, IPanelStore store, CancellationToken ct) =>
         {
             if (CustomRules.Validate(r) is { } err) return http.Error(400, err);
-            var me = http.Access(); var existing = await CustomRules.AllAsync(store, ct);
-            if (r.Id.Length > 0 && !existing.Any(x => x.Id == r.Id)) return Results.NotFound();
-            r = r with { Id = r.Id.Length > 0 ? r.Id : RuleFile.NewId(), Name = r.Name.Trim(), Description = r.Description.Trim(), UpdatedBy = me.Name, UpdatedAt = DateTime.UtcNow };
-            await store.SetSettingAsync(new(CustomRules.Prefix + r.Id, JsonSerializer.Serialize(r, Json.Options), me.Name, DateTime.UtcNow), ct);
-            await store.AuditAsync(me.Sid, me.Name, http.Ip(), "rule_custom_save", SaveText(r), ct);
-            return Results.Ok(r);
+            var me = http.Access(); var all = await store.SettingsAsync(ct); var existing = CustomRules.Parse(all); var now = DateTime.UtcNow;
+            if (r.Id.Length > 0)
+            {
+                if (existing.FirstOrDefault(x => x.Id == r.Id) is not { } was) return Results.NotFound();
+                if (was.UpdatedAt?.ToUniversalTime() != r.UpdatedAt?.ToUniversalTime()) return http.Error(409, Changed);
+            }
+            else if (existing.Count >= RuleFile.MaxRules) return http.Error(400, new($"Najwyżej {RuleFile.MaxRules} reguł własnych.", $"At most {RuleFile.MaxRules} custom rules."));
+            r = r with { Id = r.Id.Length > 0 ? r.Id : RuleFile.NewId(), Name = r.Name.Trim(), Description = r.Description.Trim(), UpdatedBy = me.Name, UpdatedAt = now };
+            return await store.SetSettingsAsync([RuleChange(all, r.Id, JsonSerializer.Serialize(r, Json.Options), me.Name, now)], [new(me.Sid, me.Name, http.Ip(), "rule_custom_save", SaveText(r))], ct) ? Results.Ok(r) : http.Error(409, Changed);
         });
         g.MapDelete("/rules/custom/{id}", async (string id, HttpContext http, IPanelStore store, CancellationToken ct) =>
         {
-            if ((await CustomRules.AllAsync(store, ct)).FirstOrDefault(x => x.Id == id) is not { } r) return Results.NotFound();
+            var all = await store.SettingsAsync(ct); if (CustomRules.Parse(all).FirstOrDefault(x => x.Id == id) is not { } r) return Results.NotFound();
             // ustawienia nie mają usuwania; pusta wartość oznacza usuniętą regułę
-            var me = http.Access(); await store.SetSettingAsync(new(CustomRules.Prefix + id, "null", me.Name, DateTime.UtcNow), ct);
-            await store.AuditAsync(me.Sid, me.Name, http.Ip(), "rule_custom_delete", r.Name, ct); return Results.NoContent();
+            var me = http.Access(); return await store.SetSettingsAsync([RuleChange(all, id, "null", me.Name, DateTime.UtcNow)], [new(me.Sid, me.Name, http.Ip(), "rule_custom_delete", r.Name)], ct) ? Results.NoContent() : http.Error(409, Changed);
         });
         g.MapGet("/rules/export", async (string? id, HttpContext http, IPanelStore store, CancellationToken ct) =>
         {
@@ -137,24 +147,29 @@ public static class AdminApi
             var me = http.Access(); await store.AuditAsync(me.Sid, me.Name, http.Ip(), "rule_export", string.Join(", ", l.Select(r => r.Name)).Clip(2000), ct);
             return Results.File(RuleFile.Write(l, DateTime.UtcNow, typeof(RuleFile).Assembly.GetName().Version!.ToString(3)), "application/json", $"admonitoring-{(id is null ? "reguly" : "regula-" + id)}-{DateTime.UtcNow:yyyyMMdd-HHmmss}.json");
         });
-        // bez Apply tylko pokazuje, co się stanie
+        // bez tokenu tylko pokazuje, co się stanie; zapis wymaga tokenu z podglądu tego samego pliku, opcji i stanu reguł
         g.MapPost("/rules/import", async (RuleImport i, HttpContext http, IPanelStore store, MonitoredDomains domains, CancellationToken ct) =>
         {
             if (!RuleFile.Modes.Contains(i.Mode) || i.File is null) return Results.BadRequest();
-            var (err, items) = RuleFile.Plan(i.File, await CustomRules.AllAsync(store, ct), i.Mode, i.Disabled, await domains.AllAsync(ct), http.En()); if (err is not null) return http.Error(400, err.Value);
+            var all = await store.SettingsAsync(ct); var existing = CustomRules.Parse(all); var token = RuleFile.Token(all, i.File, i.Mode, i.Disabled);
+            if (i.Token is not null && i.Token != token) return http.Error(409, RuleFile.Outdated);
+            var (err, items) = RuleFile.Plan(i.File, existing, i.Mode, i.Disabled, await domains.AllAsync(ct), http.En()); if (err is not null) return http.Error(400, err.Value);
             var me = http.Access(); var save = items.Where(x => x.Action != "skip").ToList();
-            if (i.Apply && save.Count > 0)
+            if (existing.Count + save.Count(x => x.Action != "replace") > RuleFile.MaxRules) return http.Error(400, new($"Po imporcie byłoby ponad {RuleFile.MaxRules} reguł własnych.", $"The import would exceed {RuleFile.MaxRules} custom rules."));
+            if (i.Token is not null && save.Count > 0)
             {
                 var now = DateTime.UtcNow; int N(string a) => save.Count(x => x.Action == a);
-                await store.SetSettingsAsync([.. save.Select(x => new Setting(CustomRules.Prefix + x.Rule!.Id, JsonSerializer.Serialize(x.Rule with { UpdatedBy = me.Name, UpdatedAt = now }, Json.Options), me.Name, now))],
+                var old = all.ToDictionary(x => x.Key);
+                var ok = await store.SetSettingsAsync([.. save.Select(x => new SettingChange(new(CustomRules.Prefix + x.Rule!.Id, JsonSerializer.Serialize(x.Rule with { UpdatedBy = me.Name, UpdatedAt = now }, Json.Options), me.Name, now), old.GetValueOrDefault(CustomRules.Prefix + x.Rule.Id)))],
                     [new(me.Sid, me.Name, http.Ip(), "rule_import", $"dodane: {N("add") + N("copy")}, zastąpione: {N("replace")}, pominięte: {items.Count - save.Count}"),
                      .. save.Select(x => new AuditEntry(me.Sid, me.Name, http.Ip(), "rule_custom_save", SaveText(x.Rule!)))], ct);
+                if (!ok) return http.Error(409, RuleFile.Outdated);
             }
             // obcy SID nie wywoła alertu; sprawdzamy tylko, gdy jest z czym porównać
             var sids = items.Where(x => x.Rule is not null).SelectMany(x => RuleFile.DomainSids(x.Rule!)).Distinct().ToList(); var known = new HashSet<string>(); var directory = (await store.DomainsAsync(ct)).Count > 0;
             if (directory) foreach (var chunk in sids.Chunk(500)) known.UnionWith((await store.DirectoryBySidAsync(chunk, ct)).Select(o => o.Sid).OfType<string>());
-            return Results.Ok(items.Select(x => new { x.Name, x.State, x.Action, x.Rule, x.Existing, x.Error, Warnings = !directory || x.Rule is null ? x.Warnings : [.. x.Warnings, .. RuleFile.DomainSids(x.Rule).Where(s => !known.Contains(s)).Select(s => new Txt($"SID {s} nie jest znany w katalogu AD tego serwera.", $"SID {s} is not known in this server's AD directory.").For(http.En()))] }));
-        });
+            return Results.Ok(new { Token = token, Items = items.Select(x => new { x.Name, x.State, x.Action, x.Rule, x.Existing, x.Error, Warnings = !directory || x.Rule is null ? x.Warnings : [.. x.Warnings, .. RuleFile.DomainSids(x.Rule).Where(s => !known.Contains(s)).Select(s => new Txt($"SID {s} nie jest znany w katalogu AD tego serwera.", $"SID {s} is not known in this server's AD directory.").For(http.En()))] }) });
+        }).WithMetadata(new Microsoft.AspNetCore.Mvc.RequestSizeLimitAttribute(32 * 1024 * 1024));
         // ile alertów dałaby reguła w ostatnich dniach (z bieżącym katalogiem)
         g.MapPost("/rules/custom/preview", async (CustomRule r, HttpContext http, IPanelStore store, CancellationToken ct) =>
         {

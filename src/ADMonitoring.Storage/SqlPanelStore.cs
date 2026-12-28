@@ -221,6 +221,13 @@ public sealed class SqlPanelStore(DbDataSource main, DbDataSource? archive, ISql
         var order = "lower(coalesce(sam_name, name)), guid"; var now = DateTime.UtcNow; p.Add("cut", now.AddDays(-q.Days)); p.Add("now", now); p.Add("yes", true);
         if (q.Types.Length > 0) { w.Append(" AND ").Append(d.In("type", "@types")); p.Add("types", d.List(q.Types)); }
         if (!q.IncludeDeleted && q.Preset != DirectoryPresets.Deleted) w.Append(" AND deleted_at IS NULL");
+        if (q.Groups is { } g)
+        {
+            var or = new List<string> { d.In("sid", "@gsids") }; p.Add("gsids", d.List(g.Sids)); var i = 0;
+            foreach (var r in g.Rids) { p.Add($"grid{i}", $"s-1-5-21-%-{r}"); or.Add(d.LikeCi("sid", $"@grid{i++}")); }
+            foreach (var n in g.Names) { p.Add($"gname{i}", n.ToLowerInvariant()); or.Add(d.EqualsCi("sam_name", $"@gname{i++}")); }
+            w.Append(" AND type = 'group' AND (").Append(string.Join(" OR ", or)).Append(')');
+        }
         if (!string.IsNullOrWhiteSpace(q.Text))
         {
             p.Add("text", $"%{Like(q.Text.Trim().ToLowerInvariant())}%");
@@ -295,32 +302,40 @@ public sealed class SqlPanelStore(DbDataSource main, DbDataSource? archive, ISql
     public Task<IReadOnlyList<Setting>> SettingsAsync(CancellationToken ct) => Q<Setting>("SELECT \"key\", value, updated_by, updated_at FROM panel_settings", null, ct);
     private const string UpdateSetting = "UPDATE panel_settings SET value = @Value, updated_by = @UpdatedBy, updated_at = @UpdatedAt WHERE \"key\" = @Key", InsertSetting = "INSERT INTO panel_settings (\"key\", value, updated_by, updated_at) VALUES (@Key, @Value, @UpdatedBy, @UpdatedAt)";
     public async Task SetSettingAsync(Setting s, CancellationToken ct) { if (await X(UpdateSetting, s, ct) == 0) await X(InsertSetting, s, ct); }
-    public async Task SetSettingsAsync(IReadOnlyCollection<Setting> settings, IReadOnlyCollection<AuditEntry> audit, CancellationToken ct)
+    public async Task<bool> SetSettingsAsync(IReadOnlyCollection<SettingChange> changes, IReadOnlyCollection<AuditEntry> audit, CancellationToken ct)
     {
         await using var c = await main.OpenConnectionAsync(ct); await using var tx = await c.BeginTransactionAsync(ct);
-        foreach (var s in settings)
-            if (await c.ExecuteAsync(new CommandDefinition(UpdateSetting, s, tx, cancellationToken: ct)) == 0) await c.ExecuteAsync(new CommandDefinition(InsertSetting, s, tx, cancellationToken: ct));
+        foreach (var x in changes.OrderBy(x => x.New.Key, StringComparer.Ordinal))
+        {
+            var n = x.Old is null
+                ? await c.ExecuteAsync(new CommandDefinition(InsertSetting.Replace("VALUES (@Key, @Value, @UpdatedBy, @UpdatedAt)", "SELECT @Key, @Value, @UpdatedBy, @UpdatedAt WHERE NOT EXISTS (SELECT 1 FROM panel_settings WHERE \"key\" = @Key)"), x.New, tx, cancellationToken: ct))
+                : await c.ExecuteAsync(new CommandDefinition(UpdateSetting + " AND updated_at = @was", new { x.New.Key, x.New.Value, x.New.UpdatedBy, x.New.UpdatedAt, was = x.Old.UpdatedAt }, tx, cancellationToken: ct));
+            if (n == 0) return false;       // bez zatwierdzenia transakcja się cofa
+        }
         foreach (var a in audit) await Audit(c, tx, a, ct);
-        await tx.CommitAsync(ct);
+        await tx.CommitAsync(ct); return true;
     }
     public Task<IReadOnlyList<SavedSearch>> SavedSearchesAsync(string ownerSid, CancellationToken ct) => Q<SavedSearch>("SELECT * FROM saved_searches WHERE owner_sid = @ownerSid OR shared = @yes ORDER BY name", new { ownerSid, yes = true }, ct);
     public Task AddSavedSearchAsync(SavedSearch s, CancellationToken ct) => X("INSERT INTO saved_searches (id, owner_sid, name, query, shared, created_at) VALUES (@Id, @OwnerSid, @Name, @Query, @Shared, @CreatedAt)", s, ct);
     public async Task<bool> DeleteSavedSearchAsync(string id, string ownerSid, CancellationToken ct) => await X("DELETE FROM saved_searches WHERE id = @id AND owner_sid = @ownerSid", new { id, ownerSid }, ct) > 0;
 
-    public Task<IReadOnlyList<Alert>> AlertsAsync(IReadOnlyCollection<string> domains, string? status, DateTime? from, int limit, CancellationToken ct) => domains.Count == 0 ? Task.FromResult<IReadOnlyList<Alert>>([]) :
-        Q<Alert>($"SELECT * FROM alerts WHERE {d.In("domain", "@domains")}{(status is null ? "" : " AND status = @status")}{(from is null ? "" : " AND last_event >= @from")} ORDER BY last_event DESC{Page}", new { domains = d.List(domains), status, from = from?.ToUniversalTime(), offset = 0, limit }, ct);
+    private string AlertWhere(string? status, DateTime? from, string? severity, string? rule) => $"{d.In("domain", "@domains")}{(status is null ? "" : " AND status = @status")}{(from is null ? "" : " AND last_event >= @from")}{(severity is null ? "" : " AND severity = @severity")}{(rule is null ? "" : " AND \"rule\" = @rule")}";
+    public Task<IReadOnlyList<Alert>> AlertsAsync(IReadOnlyCollection<string> domains, string? status, DateTime? from, int limit, CancellationToken ct, string? severity = null, string? rule = null, int offset = 0) => domains.Count == 0 ? Task.FromResult<IReadOnlyList<Alert>>([]) :
+        Q<Alert>($"SELECT * FROM alerts WHERE {AlertWhere(status, from, severity, rule)} ORDER BY last_event DESC, id{Page}", new { domains = d.List(domains), status, from = from?.ToUniversalTime(), severity, rule, offset, limit }, ct);
+    public Task<IReadOnlyList<AlertCount>> AlertCountsAsync(IReadOnlyCollection<string> domains, string? status, DateTime? from, CancellationToken ct) => domains.Count == 0 ? Task.FromResult<IReadOnlyList<AlertCount>>([]) :
+        Q<AlertCount>($"SELECT \"rule\", severity, CAST(count(*) AS bigint) AS count FROM alerts WHERE {AlertWhere(status, from, null, null)} GROUP BY \"rule\", severity", new { domains = d.List(domains), status, from = from?.ToUniversalTime() }, ct);
     public async Task<Alert?> AlertAsync(string id, CancellationToken ct) => (await Q<Alert>("SELECT * FROM alerts WHERE id = @id", new { id }, ct)).FirstOrDefault();
 
-    private sealed record AlertState { public string Id { get; init; } = ""; public string Status { get; init; } = ""; public DateTime LastEvent { get; init; } }
+    private sealed record AlertState { public string Id { get; init; } = ""; public string Status { get; init; } = ""; public DateTime LastEvent { get; init; } public int EventCount { get; init; } }
 
     public async Task<bool> RaiseAlertAsync(Alert a, CancellationToken ct, bool reopen = true)
     {
         const string upd = "UPDATE alerts SET last_event = CASE WHEN last_event < @LastEvent THEN @LastEvent ELSE last_event END, event_count = CASE WHEN event_count < @EventCount THEN @EventCount ELSE event_count END, title = @Title, details = @Details, title_en = @TitleEn, details_en = @DetailsEn, updated_at = @UpdatedAt WHERE dedupe_key = @DedupeKey AND (event_count < @EventCount OR last_event < @LastEvent)";
-        if ((await Q<AlertState>("SELECT id, status, last_event FROM alerts WHERE dedupe_key = @DedupeKey", a, ct)).FirstOrDefault() is { } old)
+        if ((await Q<AlertState>("SELECT id, status, last_event, event_count FROM alerts WHERE dedupe_key = @DedupeKey", a, ct)).FirstOrDefault() is { } old)
         {
             await X(upd, a, ct);
-            // atak trwa dalej po zamknięciu alertu: bez tego nikt by się o tym nie dowiedział; oznaczonych jako fałszywe nie ruszamy
-            if (reopen && old.Status == "closed" && old.LastEvent < a.LastEvent)
+            // atak trwa dalej po zamknięciu alertu albo doszły spóźnione zdarzenia: bez tego nikt by się o tym nie dowiedział; oznaczonych jako fałszywe nie ruszamy
+            if (reopen && old.Status == "closed" && (old.LastEvent < a.LastEvent || old.EventCount < a.EventCount))
             {
                 await X("UPDATE alerts SET status = 'open', opened_at = @now WHERE id = @id AND status = 'closed'", new { id = old.Id, now = a.UpdatedAt }, ct);
                 await X("INSERT INTO alert_notes (id, alert_id, author, status, note, created_at) VALUES (@id, @alert, 'ADMonitoring', 'open', @note, @now)", new { id = Guid.NewGuid().ToString("N"), alert = old.Id, note = "Nowe zdarzenia po zamknięciu alertu. / New events after the alert was closed.", now = a.UpdatedAt }, ct);
@@ -330,21 +345,15 @@ public sealed class SqlPanelStore(DbDataSource main, DbDataSource? archive, ISql
         await X("INSERT INTO alerts (id, dedupe_key, \"rule\", severity, domain, title, details, title_en, details_en, subject_sid, subject_name, first_event, last_event, event_count, query, status, assigned_to, created_at, updated_at, opened_at) VALUES (@Id, @DedupeKey, @Rule, @Severity, @Domain, @Title, @Details, @TitleEn, @DetailsEn, @SubjectSid, @SubjectName, @FirstEvent, @LastEvent, @EventCount, @Query, @Status, @AssignedTo, @CreatedAt, @UpdatedAt, @CreatedAt)", a, ct);
         return true;
     }
-    public async Task UpdateAlertAsync(string id, string status, string? assignedTo, AlertNote note, CancellationToken ct)
-    {
-        await using var c = await main.OpenConnectionAsync(ct); await using var tx = await c.BeginTransactionAsync(ct);
-        await c.ExecuteAsync(new CommandDefinition("UPDATE alerts SET status = @status, assigned_to = @assignedTo, updated_at = @now WHERE id = @id", new { id, status, assignedTo, now = note.CreatedAt }, tx, cancellationToken: ct));
-        await c.ExecuteAsync(new CommandDefinition("INSERT INTO alert_notes (id, alert_id, author, status, note, created_at) VALUES (@Id, @AlertId, @Author, @Status, @Note, @CreatedAt)", note, tx, cancellationToken: ct));
-        await tx.CommitAsync(ct);
-    }
     public async Task<IReadOnlyList<Alert>> AlertsByIdAsync(IReadOnlyCollection<string> ids, CancellationToken ct) => ids.Count == 0 ? [] : await Q<Alert>($"SELECT * FROM alerts WHERE {d.In("id", "@ids")}", new { ids = d.List(ids) }, ct);
-    public async Task<IReadOnlyList<Alert>> UpdateAlertsAsync(IReadOnlyCollection<Alert> seen, IReadOnlyCollection<string> stateRules, string status, string author, string note, DateTime now, Func<IReadOnlyList<Alert>, AuditEntry> audit, CancellationToken ct)
+    public async Task<IReadOnlyList<Alert>> UpdateAlertsAsync(IReadOnlyCollection<AlertChange> seen, string status, string author, string note, DateTime now, Func<IReadOnlyList<Alert>, AuditEntry> audit, CancellationToken ct)
     {
         await using var c = await main.OpenConnectionAsync(ct); await using var tx = await c.BeginTransactionAsync(ct); var done = new List<Alert>();
-        foreach (var a in seen.OrderBy(a => a.Id, StringComparer.Ordinal))      // stała kolejność: dwie osoby naraz nie zablokują się nawzajem
+        foreach (var (a, same) in seen.OrderBy(x => x.Alert.Id, StringComparer.Ordinal))      // stała kolejność: dwie osoby naraz nie zablokują się nawzajem
         {
-            // „W toku” przypisuje osobie, która klika; zamknięcie zostawia dotychczasową
-            if (await c.ExecuteAsync(new CommandDefinition($"UPDATE alerts SET status = @status, assigned_to = {(status == "in_progress" ? "@author" : "COALESCE(assigned_to, @author)")}, updated_at = @now WHERE id = @id AND status = @was{(stateRules.Contains(a.Rule) ? "" : " AND last_event = @last")}", new { id = a.Id, status, author, now, was = a.Status, last = a.LastEvent }, tx, cancellationToken: ct)) == 0) continue;
+            // przejście do „W toku” przypisuje osobie, która klika; notatka i zamknięcie zostawiają dotychczasową
+            var who = status == "open" ? "NULL" : status == "in_progress" && a.Status != status ? "@author" : "COALESCE(assigned_to, @author)";
+            if (await c.ExecuteAsync(new CommandDefinition($"UPDATE alerts SET status = @status, assigned_to = {who}, updated_at = @now WHERE id = @id AND status = @was{(same ? " AND last_event = @last AND event_count = @count" : "")}", new { id = a.Id, status, author, now, was = a.Status, last = a.LastEvent, count = a.EventCount }, tx, cancellationToken: ct)) == 0) continue;
             await c.ExecuteAsync(new CommandDefinition("INSERT INTO alert_notes (id, alert_id, author, status, note, created_at) VALUES (@id, @alert, @author, @status, @note, @now)", new { id = Guid.NewGuid().ToString("N"), alert = a.Id, author, status, note, now }, tx, cancellationToken: ct));
             done.Add(a);
         }

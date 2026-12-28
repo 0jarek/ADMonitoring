@@ -88,7 +88,7 @@ public sealed class SendWorker(Spool spool, Collector collector, HttpClient http
             return;
         }
         r.EnsureSuccessStatusCode();
-        Spool.Complete(file);
+        spool.Complete(file);
     }
 
     private DateTime? CertificateExpires() { try { return Net.MachineCertificate(string.IsNullOrEmpty(o.Value.CertificateName) ? Net.MachineName() : o.Value.CertificateName).NotAfter.ToUniversalTime(); } catch (Exception ex) when (ex is InvalidOperationException or CryptographicException) { return null; } }

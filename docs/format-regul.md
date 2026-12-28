@@ -33,7 +33,7 @@ Plik JSON (UTF-8) z eksportu **Administracja > Reguły alertów**. Ten sam forma
 | `format` | zawsze `admonitoring-rules`, wymagane |
 | `version` | wersja formatu, teraz `1`, wymagane; serwer odmawia pliku w nowszej wersji, niż zna |
 | `exportedAt`, `appVersion` | informacyjne, import ich nie czyta |
-| `rules` | od 1 do 500 reguł, wymagane |
+| `rules` | od 1 do 5000 reguł, wymagane; panel przyjmuje plik do 12 MB |
 
 ## Reguła
 | Pole | Znaczenie |
@@ -75,5 +75,6 @@ Plik JSON (UTF-8) z eksportu **Administracja > Reguły alertów**. Ten sam forma
 ## Zasady importu
 - Nieznane, powtórzone albo błędne pole odrzuca tę regułę, a pozostałe z pliku można wczytać. Dzięki temu literówka w nazwie warunku nie poszerzy reguły po cichu.
 - Istniejącą regułę import rozpoznaje po `id`, a gdy go nie znajdzie, po nazwie.
-- Zapis jest w całości albo wcale: jeśli baza odmówi w połowie, nie zmieni się żadna reguła.
+- Zapis jest w całości albo wcale: jeśli baza odmówi w połowie albo ktoś zmienił reguły od podglądu, nie zmieni się żadna reguła.
+- W instalacji może być najwyżej 5000 reguł własnych, więc każdy eksport da się wczytać z powrotem.
 - Plik zawiera nazwy domen, kont, grup i ich SID-y. Zanim go komuś wyślesz, przejrzyj go.
