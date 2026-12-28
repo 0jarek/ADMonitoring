@@ -9,7 +9,7 @@ public sealed record AlertUpdate(string Status, string? Note, SeenAlert? Seen);
 public sealed record SeenAlert(string Id, string Status, DateTime LastEvent, int EventCount);
 public sealed record BulkAlertUpdate(SeenAlert[] Alerts, string Status, string? Note);
 /// <summary>Token z podglądu; bez niego import tylko pokazuje, co się stanie.</summary>
-public sealed record RuleImport(string File, string Mode, bool Disabled, string? Token);
+public sealed record RuleImport(UploadedFile[] Files, string Mode, bool Disabled, string? Token);
 public sealed record AssignmentInput(string GroupSid, string Role, string[]? Domains);
 public sealed record SearchInput(string Name, string Query, bool Shared);
 
@@ -124,14 +124,14 @@ public static class AdminApi
         });
         g.MapPost("/rules/custom", async (CustomRule r, HttpContext http, IPanelStore store, CancellationToken ct) =>
         {
-            if (CustomRules.Validate(r) is { } err) return http.Error(400, err);
+            if ((CustomRules.Validate(r) ?? RuleFile.TooLarge(r)) is { } err) return http.Error(400, err);
             var me = http.Access(); var all = await store.SettingsAsync(ct); var existing = CustomRules.Parse(all); var now = DateTime.UtcNow;
             if (r.Id.Length > 0)
             {
                 if (existing.FirstOrDefault(x => x.Id == r.Id) is not { } was) return Results.NotFound();
                 if (was.UpdatedAt?.ToUniversalTime() != r.UpdatedAt?.ToUniversalTime()) return http.Error(409, Changed);
             }
-            else if (existing.Count >= RuleFile.MaxRules) return http.Error(400, new($"Najwyżej {RuleFile.MaxRules} reguł własnych.", $"At most {RuleFile.MaxRules} custom rules."));
+            if (RuleFile.TooMany([.. existing.Where(x => x.Id != r.Id), r]) is { } many) return http.Error(400, many);
             r = r with { Id = r.Id.Length > 0 ? r.Id : RuleFile.NewId(), Name = r.Name.Trim(), Description = r.Description.Trim(), UpdatedBy = me.Name, UpdatedAt = now };
             return await store.SetSettingsAsync([RuleChange(all, r.Id, JsonSerializer.Serialize(r, Json.Options), me.Name, now)], [new(me.Sid, me.Name, http.Ip(), "rule_custom_save", SaveText(r))], ct) ? Results.Ok(r) : http.Error(409, Changed);
         });
@@ -145,17 +145,19 @@ public static class AdminApi
         {
             var l = (await CustomRules.AllAsync(store, ct)).Where(r => id is null || r.Id == id).ToList(); if (l.Count == 0) return Results.NotFound();
             var me = http.Access(); await store.AuditAsync(me.Sid, me.Name, http.Ip(), "rule_export", string.Join(", ", l.Select(r => r.Name)).Clip(2000), ct);
-            return Results.File(RuleFile.Write(l, DateTime.UtcNow, typeof(RuleFile).Assembly.GetName().Version!.ToString(3)), "application/json", $"admonitoring-{(id is null ? "reguly" : "regula-" + id)}-{DateTime.UtcNow:yyyyMMdd-HHmmss}.json");
+            var now = DateTime.UtcNow; var v = typeof(RuleFile).Assembly.GetName().Version!.ToString(3);
+            return id is null ? Results.File(RuleFile.WriteZip(l, now, v), "application/zip", $"admonitoring-reguly-{now:yyyyMMdd-HHmmss}.zip") : Results.File(RuleFile.Write(l, now, v), "application/json", RuleFile.FileName(l[0]) + ".json");
         });
         // bez tokenu tylko pokazuje, co się stanie; zapis wymaga tokenu z podglądu tego samego pliku, opcji i stanu reguł
         g.MapPost("/rules/import", async (RuleImport i, HttpContext http, IPanelStore store, MonitoredDomains domains, CancellationToken ct) =>
         {
-            if (!RuleFile.Modes.Contains(i.Mode) || i.File is null) return Results.BadRequest();
-            var all = await store.SettingsAsync(ct); var existing = CustomRules.Parse(all); var token = RuleFile.Token(all, i.File, i.Mode, i.Disabled);
+            if (!RuleFile.Modes.Contains(i.Mode) || i.Files is not { Length: > 0 and <= RuleFile.MaxRules } || i.Files.Any(f => f?.Name is null || f.Data is null)) return Results.BadRequest();
+            var (unread, files) = RuleFile.Open(i.Files); if (unread is not null) return http.Error(400, unread.Value);
+            var all = await store.SettingsAsync(ct); var existing = CustomRules.Parse(all); var token = RuleFile.Token(all, files, i.Mode, i.Disabled);
             if (i.Token is not null && i.Token != token) return http.Error(409, RuleFile.Outdated);
-            var (err, items) = RuleFile.Plan(i.File, existing, i.Mode, i.Disabled, await domains.AllAsync(ct), http.En()); if (err is not null) return http.Error(400, err.Value);
+            var (err, items) = RuleFile.Plan(files, existing, i.Mode, i.Disabled, await domains.AllAsync(ct), http.En()); if (err is not null) return http.Error(400, err.Value);
             var me = http.Access(); var save = items.Where(x => x.Action != "skip").ToList();
-            if (existing.Count + save.Count(x => x.Action != "replace") > RuleFile.MaxRules) return http.Error(400, new($"Po imporcie byłoby ponad {RuleFile.MaxRules} reguł własnych.", $"The import would exceed {RuleFile.MaxRules} custom rules."));
+            if (RuleFile.TooMany([.. existing.Where(x => !save.Any(y => y.Rule!.Id == x.Id)), .. save.Select(x => x.Rule!)]) is { } many) return http.Error(400, many);
             if (i.Token is not null && save.Count > 0)
             {
                 var now = DateTime.UtcNow; int N(string a) => save.Count(x => x.Action == a);
@@ -168,8 +170,8 @@ public static class AdminApi
             // obcy SID nie wywoła alertu; sprawdzamy tylko, gdy jest z czym porównać
             var sids = items.Where(x => x.Rule is not null).SelectMany(x => RuleFile.DomainSids(x.Rule!)).Distinct().ToList(); var known = new HashSet<string>(); var directory = (await store.DomainsAsync(ct)).Count > 0;
             if (directory) foreach (var chunk in sids.Chunk(500)) known.UnionWith((await store.DirectoryBySidAsync(chunk, ct)).Select(o => o.Sid).OfType<string>());
-            return Results.Ok(new { Token = token, Items = items.Select(x => new { x.Name, x.State, x.Action, x.Rule, x.Existing, x.Error, Warnings = !directory || x.Rule is null ? x.Warnings : [.. x.Warnings, .. RuleFile.DomainSids(x.Rule).Where(s => !known.Contains(s)).Select(s => new Txt($"SID {s} nie jest znany w katalogu AD tego serwera.", $"SID {s} is not known in this server's AD directory.").For(http.En()))] }) });
-        }).WithMetadata(new Microsoft.AspNetCore.Mvc.RequestSizeLimitAttribute(32 * 1024 * 1024));
+            return Results.Ok(new { Token = token, Items = items.Select(x => new { x.File, x.Name, x.State, x.Action, x.Rule, x.Existing, x.Error, Warnings = !directory || x.Rule is null ? x.Warnings : [.. x.Warnings, .. RuleFile.DomainSids(x.Rule).Where(s => !known.Contains(s)).Select(s => new Txt($"SID {s} nie jest znany w katalogu AD tego serwera.", $"SID {s} is not known in this server's AD directory.").For(http.En()))] }) });
+        }).WithMetadata(new Microsoft.AspNetCore.Mvc.RequestSizeLimitAttribute(72 * 1024 * 1024));
         // ile alertów dałaby reguła w ostatnich dniach (z bieżącym katalogiem)
         g.MapPost("/rules/custom/preview", async (CustomRule r, HttpContext http, IPanelStore store, CancellationToken ct) =>
         {

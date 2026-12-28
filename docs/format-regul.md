@@ -1,6 +1,11 @@
 # Format pliku z regułami własnymi
 
-Plik JSON (UTF-8) z eksportu **Administracja > Reguły alertów**. Ten sam format przyjmuje import, więc reguły można przenosić między instalacjami, trzymać w repozytorium i pisać ręcznie.
+Pliki z eksportu **Administracja > Reguły alertów**:
+
+- **Eksportuj wszystkie (ZIP)**: archiwum, w którym każda reguła ma osobny plik JSON. Nazwa pliku to nazwa reguły i jej `id`.
+- **Eksportuj** przy regule: jeden plik JSON.
+
+Import przyjmuje ZIP, plik JSON albo kilka zaznaczonych naraz, także złożonych ręcznie. Jeden JSON może mieć jedną regułę albo wiele. Reguły można więc przenosić między instalacjami, trzymać w repozytorium i pisać ręcznie. JSON jest w UTF-8:
 
 ```json
 {
@@ -33,7 +38,7 @@ Plik JSON (UTF-8) z eksportu **Administracja > Reguły alertów**. Ten sam forma
 | `format` | zawsze `admonitoring-rules`, wymagane |
 | `version` | wersja formatu, teraz `1`, wymagane; serwer odmawia pliku w nowszej wersji, niż zna |
 | `exportedAt`, `appVersion` | informacyjne, import ich nie czyta |
-| `rules` | od 1 do 5000 reguł, wymagane; panel przyjmuje plik do 12 MB |
+| `rules` | od 1 do 5000 reguł, wymagane |
 
 ## Reguła
 | Pole | Znaczenie |
@@ -76,5 +81,7 @@ Plik JSON (UTF-8) z eksportu **Administracja > Reguły alertów**. Ten sam forma
 - Nieznane, powtórzone albo błędne pole odrzuca tę regułę, a pozostałe z pliku można wczytać. Dzięki temu literówka w nazwie warunku nie poszerzy reguły po cichu.
 - Istniejącą regułę import rozpoznaje po `id`, a gdy go nie znajdzie, po nazwie.
 - Zapis jest w całości albo wcale: jeśli baza odmówi w połowie albo ktoś zmienił reguły od podglądu, nie zmieni się żadna reguła.
-- W instalacji może być najwyżej 5000 reguł własnych, więc każdy eksport da się wczytać z powrotem.
+- Wszystkie wybrane pliki to jeden import ze wspólnym podglądem. Zły plik wśród kilku jest pomijany z podaniem przyczyny.
+- W ZIP-ie liczą się pliki `.json`, także w podfolderach; inne są pomijane. Archiwum zaszyfrowane jest odrzucane.
+- Limity instalacji: 5000 reguł, 64 KB na regułę, 32 MB razem. Import przyjmuje do 48 MB po rozpakowaniu, więc eksport mieszczący się w tych limitach zawsze da się wczytać z powrotem. Większa reguła zapisana przed wersją 1.13 działa dalej, ale przy następnym zapisie trzeba ją skrócić.
 - Plik zawiera nazwy domen, kont, grup i ich SID-y. Zanim go komuś wyślesz, przejrzyj go.

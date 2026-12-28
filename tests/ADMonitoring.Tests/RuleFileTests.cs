@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
 using ADMonitoring.Core;
@@ -16,7 +17,7 @@ public class RuleFileTests
         Threshold = new(5, 10, "actor", "target"),
     };
     private static string File(params CustomRule[] r) => Encoding.UTF8.GetString(RuleFile.Write(r, DateTime.UtcNow, "1.12.0"));
-    private static List<ImportItem> Plan(string f, CustomRule[]? have = null, string mode = "skip", bool off = false) { var (e, i) = RuleFile.Plan(f, have ?? [], mode, off, Doms, false); Assert.Null(e); return i; }
+    private static List<ImportItem> Plan(string f, CustomRule[]? have = null, string mode = "skip", bool off = false) { var (e, i) = RuleFile.Plan([new("f.json", f)], have ?? [], mode, off, Doms, false); Assert.Null(e); return i; }
 
     [Fact]
     public void Exported_rule_comes_back_unchanged_and_without_the_author()
@@ -67,20 +68,51 @@ public class RuleFileTests
     [Theory]
     [InlineData("nie json")] [InlineData("[]")] [InlineData("{}")] [InlineData("""{"format":"inny","version":1,"rules":[]}""")]
     [InlineData("""{"format":"admonitoring-rules","version":2,"rules":[{"name":"x"}]}""")] [InlineData("""{"format":"admonitoring-rules","version":1,"rules":[]}""")] [InlineData("""{"format":"admonitoring-rules","rules":[{}]}""")]
-    public void Wrong_file_is_refused(string f) => Assert.NotNull(RuleFile.Plan(f, [], "skip", false, Doms, true).Error);
+    public void Wrong_file_is_refused(string f) => Assert.NotNull(RuleFile.Plan([new("f.json", f)], [], "skip", false, Doms, true).Error);
+
+    private static byte[] Zip(params (string Name, string Text)[] f) { using var ms = new MemoryStream(); using (var z = new ZipArchive(ms, ZipArchiveMode.Create, true)) foreach (var (n, t) in f) { using var w = new StreamWriter(z.CreateEntry(n).Open()); w.Write(t); } return ms.ToArray(); }
 
     [Fact]
-    public void Every_export_the_panel_can_make_loads_back()
+    public void Zip_export_has_one_file_per_rule_and_loads_back()
     {
-        var all = Enumerable.Range(1, RuleFile.MaxRules).Select(i => Full($"c-{i:x10}", $"R {i}") with { Description = i <= 501 ? new string('ą', 2000) : "" }).ToArray();
-        var f = File(all); Assert.InRange(Encoding.UTF8.GetByteCount(f), 1, 12_000_000);        // limit panelu
-        var l = Plan(f); Assert.Equal(all.Select(r => r.Id), l.Select(x => x.Rule!.Id)); Assert.All(l, x => Assert.Equal("add", x.Action)); Assert.All(Plan(f, all), x => Assert.Equal("same", x.State));
+        CustomRule[] all = [Full("c-0000000001", "Płace: zmiana / \"ŁÓDŹ\" ../x"), Full("c-0000000002", "Płace: zmiana / \"ŁÓDŹ\" ../x"), Full("c-0000000003", "日本")];
+        var zip = RuleFile.WriteZip(all, DateTime.UtcNow, "1"); using (var z = new ZipArchive(new MemoryStream(zip))) Assert.Equal(["place-zmiana-lodz-x-c-0000000001.json", "place-zmiana-lodz-x-c-0000000002.json", "c-0000000003.json"], z.Entries.Select(e => e.FullName));
+        var (err, files) = RuleFile.Open([new("r.zip", zip)]); Assert.Null(err); Assert.Equal(3, files.Count); Assert.All(files, f => Assert.Equal("new", Assert.Single(Plan(f.Text)).State));
+        var (e2, items) = RuleFile.Plan(files, all, "skip", false, Doms, false); Assert.Null(e2); Assert.All(items, x => Assert.Equal("same", x.State));
+    }
+
+    [Fact]
+    public void Largest_allowed_set_loads_back_and_a_larger_one_is_refused()
+    {
+        CustomRule Big(int i, int len) => Full($"c-{i:x10}", $"R {i}") with { Description = new string('ą', len) };
+        Assert.Null(RuleFile.TooLarge(Big(1, 30_000))); Assert.NotNull(RuleFile.TooLarge(Big(1, 33_000))); Assert.Equal("error", Plan(File(Big(1, 33_000)))[0].State);
+        var all = Enumerable.Range(1, RuleFile.MaxRules).Select(i => Big(i, 2000)).ToArray(); Assert.Null(RuleFile.TooMany(all)); Assert.NotNull(RuleFile.TooMany([.. all, Big(9999, 1)])); Assert.NotNull(RuleFile.TooMany([.. all.Take(600).Select((_, i) => Big(i, 30_000))]));
+        var (err, files) = RuleFile.Open([new("r.zip", RuleFile.WriteZip(all, DateTime.UtcNow, "1"))]); Assert.Null(err);
+        var (e2, items) = RuleFile.Plan(files, [], "skip", false, Doms, false); Assert.Null(e2); Assert.Equal(all.Select(r => r.Id), items.Select(x => x.Rule!.Id)); Assert.All(items, x => Assert.Equal("add", x.Action));
+    }
+
+    [Fact]
+    public void Several_files_and_archives_are_one_import()
+    {
+        var (err, files) = RuleFile.Open([new("a.json", Encoding.UTF8.GetPreamble().Concat(Encoding.UTF8.GetBytes(File(Full("c-0000000001", "A")))).ToArray()), new("b.zip", Zip(("czytaj.txt", "x"), ("__MACOSX/._b.json", "x"), ("pod/b.json", File(Full("c-0000000002", "B"), Full("c-0000000003", "C"))), ("zly.json", "{"), ("dubel.json", File(Full("c-0000000001", "D")))))]);
+        Assert.Null(err); var (e2, l) = RuleFile.Plan(files, [], "skip", false, Doms, false); Assert.Null(e2);
+        Assert.Equal([("a.json", "A", "new"), ("pod/b.json", "B", "new"), ("pod/b.json", "C", "new"), ("zly.json", "zly.json", "error"), ("dubel.json", "D", "error")], l.Select(x => (x.File, x.Name, x.State)));
+    }
+
+    [Fact]
+    public void Hostile_or_damaged_archives_are_refused()
+    {
+        Txt? E(params UploadedFile[] f) => RuleFile.Open(f).Error; var ok = Zip(("a.json", File(Full())));
+        Assert.Null(E(new UploadedFile("a.zip", ok))); Assert.NotNull(E()); Assert.NotNull(E(new UploadedFile("a.zip", ok[..(ok.Length / 2)]))); Assert.NotNull(E(new UploadedFile("a.zip", "PK\u0003\u0004"u8.ToArray()))); Assert.NotNull(E(new UploadedFile("a.zip", Zip(("a.txt", "x")))));
+        // bomba: 60 MB zer w kilkudziesięciu KB, także rozłożona na kilka plików
+        var bomb = Zip(("a.json", new string('0', 60_000_000))); Assert.True(bomb.Length < 200_000); Assert.NotNull(E(new UploadedFile("a.zip", bomb))); var part = Zip(("a.json", new string('0', 30_000_000))); Assert.NotNull(E(new("a.zip", part), new("b.zip", part)));
+        Assert.NotNull(E(new UploadedFile("a.zip", Zip([.. Enumerable.Range(0, RuleFile.MaxRules + 1).Select(i => ($"{i}.json", "{}"))]))));
     }
 
     [Fact]
     public void Preview_token_changes_with_the_rules_file_and_options()
     {
-        var a = new Setting(CustomRules.Prefix + "c-1", "{}", "x", DateTime.UnixEpoch); string T(Setting[] l, string f = "f", string m = "skip", bool d = false) => RuleFile.Token(l, f, m, d);
+        var a = new Setting(CustomRules.Prefix + "c-1", "{}", "x", DateTime.UnixEpoch); string T(Setting[] l, string f = "f", string m = "skip", bool d = false) => RuleFile.Token(l, [new("a", f)], m, d);
         var t = T([a]); Assert.Equal(t, T([new("rule.x", "1", "x", DateTime.UtcNow), a]));
         Assert.Equal(6, new[] { t, T([]), T([a with { UpdatedAt = DateTime.UtcNow }]), T([a], "g"), T([a], m: "copy"), T([a], d: true) }.Distinct().Count());
     }

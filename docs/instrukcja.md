@@ -109,12 +109,12 @@ Warto wiedzieć:
 - Zapis, zmiana i usunięcie reguły trafiają do dziennika panelu. Usunięcie reguły nie usuwa alertów, które już utworzyła.
 
 ### Eksport i import
-**Eksportuj wszystkie** zapisuje reguły własne do jednego pliku JSON, a **Eksportuj** przy regule tylko tę jedną. **Importuj** wczytuje taki plik, także z innej instalacji. Najpierw pokazuje, co się stanie z każdą regułą, i nic nie zapisuje, dopóki nie potwierdzisz. Jeśli ktoś zmieni reguły po tym podglądzie, import niczego nie zapisze i pokaże nowy podgląd.
+**Eksportuj wszystkie (ZIP)** pobiera archiwum, w którym każda reguła własna ma osobny plik JSON, a **Eksportuj** przy regule tylko tę jedną. **Importuj** wczytuje taki ZIP albo jeden lub kilka plików JSON, także z innej instalacji. Najpierw pokazuje, co się stanie z każdą regułą, i nic nie zapisuje, dopóki nie potwierdzisz. Jeśli ktoś zmieni reguły po tym podglądzie, import niczego nie zapisze i pokaże nowy podgląd.
 
 - Gdy reguła o tym samym id albo nazwie już jest, wybierasz: zostawić obecną, zastąpić ją albo dodać kopię. Identyczne reguły są pomijane.
 - **Wczytaj jako wyłączone** pozwala najpierw sprawdzić reguły, np. w podglądzie z ostatnich 7 dni.
 - Panel ostrzega, gdy reguła dotyczy domeny lub SID-u, których ten serwer nie zna: taka reguła nie zadziała, dopóki nie wskażesz obiektów z tej instalacji.
-- Reguły wbudowane i ich progi nie wchodzą do pliku.
+- Reguły wbudowane i ich progi nie wchodzą do eksportu.
 
 Format opisuje [format-regul.md](format-regul.md).
 
