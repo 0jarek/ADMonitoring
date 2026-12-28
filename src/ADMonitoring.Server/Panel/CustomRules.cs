@@ -14,7 +14,7 @@ public sealed record SubjectFilter
     /// <summary>DN jednostki organizacyjnej; pasują też obiekty w jej pod-OU.</summary>
     public string[] InOus { get; init; } = [];
     public bool ExcludeMachines { get; init; }
-    public bool Empty => Is.Length == 0 && IsNot.Length == 0 && InGroups.Length == 0 && InOus.Length == 0 && !ExcludeMachines;
+    [System.Text.Json.Serialization.JsonIgnore] public bool Empty => Is.Length == 0 && IsNot.Length == 0 && InGroups.Length == 0 && InOus.Length == 0 && !ExcludeMachines;
 }
 public sealed record GroupRef(string Sid, string Name);
 /// <summary>Pole eventu: nazwa kolumny (computer, objectClass...) albo data.NazwaPola z danych eventu.</summary>

@@ -293,10 +293,15 @@ public sealed class SqlPanelStore(DbDataSource main, DbDataSource? archive, ISql
     public async Task<bool> DeleteAssignmentAsync(string id, CancellationToken ct) => await X("DELETE FROM role_assignments WHERE id = @id", new { id }, ct) > 0;
 
     public Task<IReadOnlyList<Setting>> SettingsAsync(CancellationToken ct) => Q<Setting>("SELECT \"key\", value, updated_by, updated_at FROM panel_settings", null, ct);
-    public async Task SetSettingAsync(Setting s, CancellationToken ct)
+    private const string UpdateSetting = "UPDATE panel_settings SET value = @Value, updated_by = @UpdatedBy, updated_at = @UpdatedAt WHERE \"key\" = @Key", InsertSetting = "INSERT INTO panel_settings (\"key\", value, updated_by, updated_at) VALUES (@Key, @Value, @UpdatedBy, @UpdatedAt)";
+    public async Task SetSettingAsync(Setting s, CancellationToken ct) { if (await X(UpdateSetting, s, ct) == 0) await X(InsertSetting, s, ct); }
+    public async Task SetSettingsAsync(IReadOnlyCollection<Setting> settings, IReadOnlyCollection<AuditEntry> audit, CancellationToken ct)
     {
-        if (await X("UPDATE panel_settings SET value = @Value, updated_by = @UpdatedBy, updated_at = @UpdatedAt WHERE \"key\" = @Key", s, ct) == 0)
-            await X("INSERT INTO panel_settings (\"key\", value, updated_by, updated_at) VALUES (@Key, @Value, @UpdatedBy, @UpdatedAt)", s, ct);
+        await using var c = await main.OpenConnectionAsync(ct); await using var tx = await c.BeginTransactionAsync(ct);
+        foreach (var s in settings)
+            if (await c.ExecuteAsync(new CommandDefinition(UpdateSetting, s, tx, cancellationToken: ct)) == 0) await c.ExecuteAsync(new CommandDefinition(InsertSetting, s, tx, cancellationToken: ct));
+        foreach (var a in audit) await Audit(c, tx, a, ct);
+        await tx.CommitAsync(ct);
     }
     public Task<IReadOnlyList<SavedSearch>> SavedSearchesAsync(string ownerSid, CancellationToken ct) => Q<SavedSearch>("SELECT * FROM saved_searches WHERE owner_sid = @ownerSid OR shared = @yes ORDER BY name", new { ownerSid, yes = true }, ct);
     public Task AddSavedSearchAsync(SavedSearch s, CancellationToken ct) => X("INSERT INTO saved_searches (id, owner_sid, name, query, shared, created_at) VALUES (@Id, @OwnerSid, @Name, @Query, @Shared, @CreatedAt)", s, ct);
@@ -331,6 +336,20 @@ public sealed class SqlPanelStore(DbDataSource main, DbDataSource? archive, ISql
         await c.ExecuteAsync(new CommandDefinition("UPDATE alerts SET status = @status, assigned_to = @assignedTo, updated_at = @now WHERE id = @id", new { id, status, assignedTo, now = note.CreatedAt }, tx, cancellationToken: ct));
         await c.ExecuteAsync(new CommandDefinition("INSERT INTO alert_notes (id, alert_id, author, status, note, created_at) VALUES (@Id, @AlertId, @Author, @Status, @Note, @CreatedAt)", note, tx, cancellationToken: ct));
         await tx.CommitAsync(ct);
+    }
+    public async Task<IReadOnlyList<Alert>> AlertsByIdAsync(IReadOnlyCollection<string> ids, CancellationToken ct) => ids.Count == 0 ? [] : await Q<Alert>($"SELECT * FROM alerts WHERE {d.In("id", "@ids")}", new { ids = d.List(ids) }, ct);
+    public async Task<IReadOnlyList<Alert>> UpdateAlertsAsync(IReadOnlyCollection<Alert> seen, IReadOnlyCollection<string> stateRules, string status, string author, string note, DateTime now, Func<IReadOnlyList<Alert>, AuditEntry> audit, CancellationToken ct)
+    {
+        await using var c = await main.OpenConnectionAsync(ct); await using var tx = await c.BeginTransactionAsync(ct); var done = new List<Alert>();
+        foreach (var a in seen.OrderBy(a => a.Id, StringComparer.Ordinal))      // stała kolejność: dwie osoby naraz nie zablokują się nawzajem
+        {
+            // „W toku” przypisuje osobie, która klika; zamknięcie zostawia dotychczasową
+            if (await c.ExecuteAsync(new CommandDefinition($"UPDATE alerts SET status = @status, assigned_to = {(status == "in_progress" ? "@author" : "COALESCE(assigned_to, @author)")}, updated_at = @now WHERE id = @id AND status = @was{(stateRules.Contains(a.Rule) ? "" : " AND last_event = @last")}", new { id = a.Id, status, author, now, was = a.Status, last = a.LastEvent }, tx, cancellationToken: ct)) == 0) continue;
+            await c.ExecuteAsync(new CommandDefinition("INSERT INTO alert_notes (id, alert_id, author, status, note, created_at) VALUES (@id, @alert, @author, @status, @note, @now)", new { id = Guid.NewGuid().ToString("N"), alert = a.Id, author, status, note, now }, tx, cancellationToken: ct));
+            done.Add(a);
+        }
+        if (done.Count > 0) await Audit(c, tx, audit(done), ct);
+        await tx.CommitAsync(ct); return done;
     }
     public Task<IReadOnlyList<AlertNote>> AlertNotesAsync(string alertId, CancellationToken ct) => Q<AlertNote>("SELECT * FROM alert_notes WHERE alert_id = @alertId ORDER BY created_at", new { alertId }, ct);
 
@@ -378,7 +397,9 @@ public sealed class SqlPanelStore(DbDataSource main, DbDataSource? archive, ISql
     public async Task<IReadOnlyList<ReportDelivery>> DeliveriesAsync(IReadOnlyCollection<string> runIds, CancellationToken ct) => runIds.Count == 0 ? [] : await Q<ReportDelivery>($"SELECT * FROM report_deliveries WHERE {d.In("run_id", "@ids")}", new { ids = d.List(runIds) }, ct);
 
     public Task AuditAsync(string? userSid, string userName, string? ip, string action, string details, CancellationToken ct) =>
-        X("INSERT INTO panel_audit (time, user_sid, user_name, ip, action, details) VALUES (@now, @userSid, @userName, @ip, @action, @details)", new { now = DateTime.UtcNow, userSid, userName, ip, action, details }, ct);
+        X(InsertAudit, new { now = DateTime.UtcNow, userSid, userName, ip, action, details }, ct);
+    private const string InsertAudit = "INSERT INTO panel_audit (time, user_sid, user_name, ip, action, details) VALUES (@now, @userSid, @userName, @ip, @action, @details)";
+    private static Task Audit(DbConnection c, DbTransaction tx, AuditEntry a, CancellationToken ct) => c.ExecuteAsync(new CommandDefinition(InsertAudit, new { now = DateTime.UtcNow, userSid = a.UserSid, userName = a.UserName, ip = a.Ip, action = a.Action, details = a.Details }, tx, cancellationToken: ct));
     public Task<IReadOnlyList<PanelAuditRow>> PanelAuditAsync(long? beforeId, int limit, CancellationToken ct) =>
         Q<PanelAuditRow>($"SELECT * FROM panel_audit{(beforeId is null ? "" : " WHERE id < @beforeId")} ORDER BY id DESC{Page}", new { beforeId, offset = 0, limit }, ct);
 

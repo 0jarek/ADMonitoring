@@ -104,8 +104,8 @@ public sealed class FileAlertEngine(IPanelStore store, FileFeature feature, AdLo
     private static string Short(string path) => path.TrimEnd('\\').Split('\\')[^1] is { Length: > 0 } n ? n : path;
     private static Txt By(FileRow e) => new($"Wykonał: {Who(e)}{(e.SourceIp is null ? "" : $" z {e.SourceIp}")}.", $"By {Who(e)}{(e.SourceIp is null ? "" : $" from {e.SourceIp}")}.");
 
-    private Task Raise(string rule, string key, string domain, Txt title, Txt details, FileRow? who, DateTime first, DateTime last, int count, Dictionary<string, string> query, DateTime now, CancellationToken ct, string? severity = null) =>
-        AlertEngine.RaiseAsync(store, rule, key, domain, title, details, who?.ActorSid, who?.ActorName, first, last, count, new(query) { ["_page"] = "files" }, now, ct, severity);
+    private Task Raise(string rule, string key, string domain, Txt title, Txt details, FileRow? who, DateTime first, DateTime last, int count, Dictionary<string, string> query, DateTime now, CancellationToken ct, string? severity = null, bool reopen = true) =>
+        AlertEngine.RaiseAsync(store, rule, key, domain, title, details, who?.ActorSid, who?.ActorName, first, last, count, new(query) { ["_page"] = "files" }, now, ct, severity, reopen);
 
     private void Remember(List<FileRow> rows, (string Rule, RuleConfig Config, Func<FileRow, bool> Match)[] mass)
     {
@@ -260,7 +260,7 @@ public sealed class FileAlertEngine(IPanelStore store, FileFeature feature, AdLo
         if (cfg["files_server_silent"] is { Enabled: true } c && agents.Any(a => a.SentAt > now.AddMinutes(-5) && a.QueuedBatches < 10))
             foreach (var s in (await files.ServersAsync(ct)).Where(s => s.LastEventTime < now.AddHours(-c.Threshold) && s.LastEventTime > now.AddDays(-60)))
                 await Raise("files_server_silent", $"{s.Name}|{s.LastEventTime:yyyyMMddHHmm}", s.Domain, new($"{s.Name}: brak zdarzeń z plików", $"{s.Name}: no file events"),
-                    new($"Ostatnia operacja: {s.LastEventTime:yyyy-MM-dd HH:mm} UTC. Sprawdź, czy działa WinRM oraz audyt (GPO i SACL).", $"Last operation: {s.LastEventTime:yyyy-MM-dd HH:mm} UTC. Check WinRM and auditing (GPO and SACL)."), null, s.LastEventTime, now, 1, new() { ["server"] = s.Name }, now, ct);
+                    new($"Ostatnia operacja: {s.LastEventTime:yyyy-MM-dd HH:mm} UTC. Sprawdź, czy działa WinRM oraz audyt (GPO i SACL).", $"Last operation: {s.LastEventTime:yyyy-MM-dd HH:mm} UTC. Check WinRM and auditing (GPO and SACL)."), null, s.LastEventTime, now, 1, new() { ["server"] = s.Name }, now, ct, reopen: false);     // trwająca cisza to ten sam stan, nie nowe zdarzenie
     }
 }
 

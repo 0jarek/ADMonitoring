@@ -61,6 +61,7 @@ public static class AuditText
         (@"^formularz\b", "form"),
         (@"\bWYŁĄCZONA\b", "DISABLED"), (@"\bwłączona\b", "enabled"),
         (@", próg (\d+), okno (\d+)$", ", threshold $1, window $2"),
+        (@"^dodane: (\d+), zastąpione: (\d+), pominięte: (\d+)$", "added: $1, replaced: $2, skipped: $3"),
         (@"\bco (\d+) min;", "every $1 min;"),
         (@"; nowe hasło: ", "; new password: "),
         (@"; powód: ", "; reason: "),
@@ -75,7 +76,7 @@ public static class AuditText
                 return LegacyAlerts.Title(details[..i]) + details[i..];
             case "rule_change" when details.IndexOf(": ", StringComparison.Ordinal) is > 0 and var i && AlertRules.All.FirstOrDefault(r => r.Title.Pl == details[..i]) is { } r:
                 details = r.Title.En + details[i..]; break;
-            case "login" or "logout" or "login_failed" or "login_denied" or "login_throttled" or "rule_change" or "rule_custom_save" or "directory_config" or "report_run" or "report_open" or "report_sign" or "report_save" or "report_delete" or "notify_save" or "notify_delete" or "notify_test" or "request_create" or "assignment_add" or "assignment_delete": break;
+            case "login" or "logout" or "login_failed" or "login_denied" or "login_throttled" or "rule_change" or "rule_custom_save" or "rule_import" or "directory_config" or "report_run" or "report_open" or "report_sign" or "report_save" or "report_delete" or "notify_save" or "notify_delete" or "notify_test" or "request_create" or "assignment_add" or "assignment_delete": break;
             default: return details;
         }
         if (action is not ("assignment_add" or "assignment_delete")) return Common.Where(c => !c.Pl.ToString().Contains(" na ")).Aggregate(details, (s, c) => c.Pl.Replace(s, c.En));

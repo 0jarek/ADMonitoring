@@ -11,6 +11,9 @@ public sealed record RuleConfig(bool Enabled, int Threshold, int Minutes);
 
 public static class AlertRules
 {
+    /// <summary>Alerty o trwającym stanie, a nie o zdarzeniach: ich czas przesuwa zegar, więc nowszy czas nie znaczy, że coś doszło.</summary>
+    public static readonly string[] States = ["agent_problem", "source_silent", "files_server_silent"];
+
     public static readonly RuleInfo[] All =
     [
         new("privileged_member_added", "critical", new("Dodanie do grupy uprzywilejowanej", "Member added to a privileged group"), new("Nowy członek grupy dającej kontrolę nad domeną, np. Domain Admins.", "A new member of a group that controls the domain, e.g. Domain Admins.")),

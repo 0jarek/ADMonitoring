@@ -241,7 +241,7 @@ public sealed class ReportBuilder(IPanelStore store, NameResolver names)
 
     private static readonly Dictionary<string, Txt> PanelActions = new()
     {
-        ["assignment_add"] = new("nadanie roli", "role granted"), ["assignment_delete"] = new("odebranie roli", "role removed"), ["rule_change"] = new("zmiana reguły", "rule changed"), ["rule_custom_save"] = new("zapis własnej reguły", "custom rule saved"), ["rule_custom_delete"] = new("usunięcie własnej reguły", "custom rule deleted"),
+        ["assignment_add"] = new("nadanie roli", "role granted"), ["assignment_delete"] = new("odebranie roli", "role removed"), ["rule_change"] = new("zmiana reguły", "rule changed"), ["rule_custom_save"] = new("zapis własnej reguły", "custom rule saved"), ["rule_import"] = new("import reguł", "rules imported"), ["rule_export"] = new("eksport reguł", "rules exported"), ["rule_custom_delete"] = new("usunięcie własnej reguły", "custom rule deleted"),
         ["directory_config"] = new("synchronizacja katalogu", "directory synchronization"), ["notify_save"] = new("zapis powiadomień", "notifications saved"), ["notify_delete"] = new("usunięcie powiadomień", "notifications deleted"), ["report_run"] = new("utworzenie raportu", "report created"), ["report_sign"] = new("podpis raportu", "report signed"),
         ["report_save"] = new("zapis raportu cyklicznego", "recurring report saved"), ["report_delete"] = new("usunięcie raportu cyklicznego", "recurring report deleted"), ["export"] = new("eksport", "export"), ["login_denied"] = new("odmowa wejścia", "access denied"),
     };

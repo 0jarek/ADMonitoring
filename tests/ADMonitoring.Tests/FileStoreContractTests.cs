@@ -152,6 +152,15 @@ public abstract partial class StoreContract
         var two = (await Alerts(s, T0.AddMinutes(21))).OrderBy(x => x.FirstEvent).ToList(); Assert.Equal([300L, 220L], two.Select(x => (long)x.EventCount)); Assert.Equal(T0.AddMinutes(9), two[1].FirstEvent);
     }
 
+    [SkippableFact]
+    public async Task Files_silent_server_alert_stays_closed_while_the_silence_lasts()
+    {
+        var s = await CreateFiles(); var now = T0.AddDays(5); await s.Ingest.InsertAsync([F(1)], default);
+        async Task<Alert> Silent(int min) { await s.Ingest.SaveStatusAsync(new() { Agent = "wec.contoso.test", Version = "1", SentAt = now.AddMinutes(min), CertificateExpires = T0.AddYears(5) }, default); return Assert.Single((await Alerts(s, now.AddMinutes(min))), a => a.Rule == "files_server_silent"); }
+        var a = await Silent(0); await s.Panel.UpdateAlertAsync(a.Id, "closed", "op", new() { Id = "n1", AlertId = a.Id, Author = "op", Status = "closed", Note = "", CreatedAt = now }, default);
+        Assert.Equal("closed", (await Silent(2)).Status);
+    }
+
     // ---------- audyt 1.11: wynik alertów masowych nie może zależeć od podziału operacji na strony
 
     /// <summary>Te same operacje: w jednej stronie, w stronach po 97, i po 97 z restartem usługi przed każdą.</summary>

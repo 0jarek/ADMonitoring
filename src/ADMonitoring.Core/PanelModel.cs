@@ -152,6 +152,9 @@ public sealed record AlertNote { public string Id { get; init; } = ""; public st
 public sealed record PanelAuditRow { public long Id { get; init; } public DateTime Time { get; init; } public string? UserSid { get; init; } public string UserName { get; init; } = ""; public string? Ip { get; init; } public string Action { get; init; } = ""; public string Details { get; init; } = ""; }
 
 /// <summary>Panel: czyta eventy i katalog, pisze wyłącznie do własnych tabel.</summary>
+/// <summary>Wpis do dziennika panelu, zapisywany razem ze zmianą, której dotyczy.</summary>
+public sealed record AuditEntry(string? UserSid, string UserName, string? Ip, string Action, string Details);
+
 public interface IPanelStore
 {
     Task<bool> IsReadyAsync(CancellationToken ct);
@@ -185,6 +188,8 @@ public interface IPanelStore
     Task<bool> DeleteAssignmentAsync(string id, CancellationToken ct);
     Task<IReadOnlyList<Setting>> SettingsAsync(CancellationToken ct);
     Task SetSettingAsync(Setting s, CancellationToken ct);
+    /// <summary>Kilka ustawień i wpisy o nich w jednej transakcji: wszystko albo nic.</summary>
+    Task SetSettingsAsync(IReadOnlyCollection<Setting> settings, IReadOnlyCollection<AuditEntry> audit, CancellationToken ct);
     Task<IReadOnlyList<SavedSearch>> SavedSearchesAsync(string ownerSid, CancellationToken ct);
     Task AddSavedSearchAsync(SavedSearch s, CancellationToken ct);
     Task<bool> DeleteSavedSearchAsync(string id, string ownerSid, CancellationToken ct);
@@ -194,6 +199,9 @@ public interface IPanelStore
     /// <summary>Nowy alert albo dopisanie do istniejącego z tym samym kluczem. true = nowy. reopen: nowsze zdarzenia otwierają alert już zamknięty.</summary>
     Task<bool> RaiseAlertAsync(Alert a, CancellationToken ct, bool reopen = true);
     Task UpdateAlertAsync(string id, string status, string? assignedTo, AlertNote note, CancellationToken ct);
+    Task<IReadOnlyList<Alert>> AlertsByIdAsync(IReadOnlyCollection<string> ids, CancellationToken ct);
+    /// <summary>Ta sama zmiana dla wielu alertów w jednej transakcji, razem z wpisem w dzienniku. Alert zmieniony od odczytu (inny status albo nowsze zdarzenia) zostaje bez zmian; dla stateRules (alerty o stanie) liczy się sam status. Zwraca zmienione.</summary>
+    Task<IReadOnlyList<Alert>> UpdateAlertsAsync(IReadOnlyCollection<Alert> seen, IReadOnlyCollection<string> stateRules, string status, string author, string note, DateTime now, Func<IReadOnlyList<Alert>, AuditEntry> audit, CancellationToken ct);
     Task<IReadOnlyList<AlertNote>> AlertNotesAsync(string alertId, CancellationToken ct);
 
     /// <summary>Nowe alerty (status open) otwarte od podanej chwili, których ten kanał jeszcze nie wysłał. Puste listy = bez ograniczenia.</summary>

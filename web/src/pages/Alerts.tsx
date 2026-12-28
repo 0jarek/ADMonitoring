@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import { api, qs, useApi, type Alert, type Rule } from '../api';
 import { lang, tr } from '../i18n';
 import { alertStatuses, severities } from '../labels';
+import { useMe } from '../me';
 import { L, useScope } from '../scope';
 import { Drawer, Err, n, Sev, State, Time } from '../ui';
 
@@ -21,14 +22,21 @@ export function Alerts() {
   const days = Math.max(1, Math.ceil((Date.now() - +s.from) / 86400e3)); const r = useApi<Alert[]>('/alerts' + qs({ status: status === 'all' ? '' : status, domain: s.domains, days: status === 'open' || status === 'in_progress' ? undefined : days }), 60);
   const custom = useApi<Record<string, string>>('/rule-names'); const nameOf = (k: string) => ruleNames[k] ?? custom.data?.[k] ?? k;
   const rows = r.data?.filter(a => (!sev || a.severity === sev) && (!rule || a.rule === rule)); const count = (k: 'severity' | 'rule') => Object.entries((r.data ?? []).reduce<Record<string, number>>((m, a) => ({ ...m, [a[k]]: (m[a[k]] ?? 0) + 1 }), {})).sort((a, b) => b[1] - a[1]);
+  // zaznaczenie pamięta stan alertu z chwili zaznaczenia: jeśli dojdą nowe zdarzenia, serwer go pominie
+  const me = useMe(); const [picked, setPicked] = useState<Map<string, Alert>>(new Map()); const [msg, setMsg] = useState(''); const can = (a: Alert) => (me.levels[a.domain] ?? 0) >= 3;
+  const mine = rows?.filter(can) ?? []; const sel = mine.filter(a => picked.has(a.id)).map(a => picked.get(a.id)!); const all = mine.length > 0 && sel.length === mine.length;
+  const pick = (l: Alert[], on: boolean) => { setMsg(''); setPicked(o => { const m = new Map(o); for (const a of l) if (on) m.set(a.id, m.get(a.id) ?? a); else m.delete(a.id); return m; }); };
   return <>
     <div className="head"><h1>{tr('Alerty', 'Alerts')}</h1></div>
     <div className="tabs">{Object.entries({ ...alertStatuses, all: tr('Wszystkie', 'All') }).map(([k, v]) => <button key={k} className={status === k ? 'on' : ''} onClick={() => put('status', k)}>{k === 'open' ? tr('Nowe', 'New') : k === 'closed' ? tr('Zamknięte', 'Closed') : k === 'false_positive' ? tr('Fałszywe alarmy', 'False positives') : v}</button>)}</div>
     <div className="chips">{Object.keys(severities).slice(0, 3).map(k => <button key={k} className={'chip' + (sev === k ? ' on' : '')} aria-pressed={sev === k} onClick={() => put('severity', sev === k ? '' : k)}><Sev s={k} /> {count('severity').find(x => x[0] === k)?.[1] ?? 0}</button>)}
       <select style={{ width: 'auto' }} aria-label={tr('Reguła', 'Rule')} value={rule} onChange={e => put('rule', e.target.value)}><option value="">{tr('Wszystkie reguły', 'All rules')}</option>{count('rule').map(([k, c]) => <option key={k} value={k}>{nameOf(k)} ({c})</option>)}</select></div>
-    <div className="card flush"><State {...r} empty={rows && !rows.length} none={status === 'open' ? tr('Nie ma nowych alertów.', 'There are no new alerts.') : tr('Brak alertów dla tych filtrów.', 'No alerts match these filters.')}><div className="tw"><table><thead><tr><th>{tr('Ważność', 'Severity')}</th><th>Alert</th><th>{tr('Domena', 'Domain')}</th><th className="num">{tr('Zdarzeń', 'Events')}</th><th>{tr('Ostatnio', 'Last')}</th><th>Status</th></tr></thead><tbody>
-      {rows?.map(a => <tr key={a.id} className={'row' + (open === a.id ? ' on' : '')} tabIndex={0} onClick={() => setOpen(a.id)} onKeyDown={e => { if (e.key === 'Enter') setOpen(a.id); }}><td><Sev s={a.severity} /></td><td className="wrap"><b>{a.title}</b><div className="muted small">{a.details.length > 220 ? a.details.slice(0, 220) + '…' : a.details}</div></td><td className="nowrap">{a.domain}</td><td className="num">{n(a.eventCount)}</td><td><Time t={a.lastEvent} /></td><td className="nowrap">{alertStatuses[a.status]}{a.assignedTo && <div className="muted small">{a.assignedTo}</div>}</td></tr>)}
+    {msg && <p className="note" role="status" style={{ marginBottom: 12 }}>{msg}</p>}
+    {sel.length > 0 && <Bulk sel={sel} status={status} onClear={() => setPicked(new Map())} onDone={t => { setPicked(new Map()); setMsg(t); r.reload(); }} />}
+    <div className="card flush"><State {...r} empty={rows && !rows.length} none={status === 'open' ? tr('Nie ma nowych alertów.', 'There are no new alerts.') : tr('Brak alertów dla tych filtrów.', 'No alerts match these filters.')}><div className="tw"><table><thead><tr>{mine.length > 0 && <th><input type="checkbox" aria-label={tr('Zaznacz wszystkie widoczne', 'Select all shown')} title={tr('Zaznacz wszystkie widoczne', 'Select all shown')} checked={all} ref={e => { if (e) e.indeterminate = sel.length > 0 && !all; }} onChange={() => pick(mine, !all)} /></th>}<th>{tr('Ważność', 'Severity')}</th><th>Alert</th><th>{tr('Domena', 'Domain')}</th><th className="num">{tr('Zdarzeń', 'Events')}</th><th>{tr('Ostatnio', 'Last')}</th><th>Status</th></tr></thead><tbody>
+      {rows?.map(a => <tr key={a.id} className={'row' + (open === a.id ? ' on' : '')} tabIndex={0} onClick={() => setOpen(a.id)} onKeyDown={e => { if (e.key === 'Enter' && e.target === e.currentTarget) setOpen(a.id); }}>{mine.length > 0 && <td onClick={e => e.stopPropagation()}>{can(a) && <input type="checkbox" aria-label={`${tr('Zaznacz', 'Select')}: ${a.title}`} checked={picked.has(a.id)} onChange={e => pick([a], e.target.checked)} />}</td>}<td><Sev s={a.severity} /></td><td className="wrap"><b>{a.title}</b><div className="muted small">{a.details.length > 220 ? a.details.slice(0, 220) + '…' : a.details}</div></td><td className="nowrap">{a.domain}</td><td className="num">{n(a.eventCount)}</td><td><Time t={a.lastEvent} /></td><td className="nowrap">{alertStatuses[a.status]}{a.assignedTo && <div className="muted small">{a.assignedTo}</div>}</td></tr>)}
     </tbody></table></div></State></div>
+    {(r.data?.length ?? 0) >= 500 && <p className="muted small">{tr('Lista pokazuje 500 najnowszych alertów. Po zamknięciu tych pojawią się następne.', 'The list shows the 500 most recent alerts. Once these are closed, the next ones appear.')}</p>}
     {open && <AlertDrawer key={open} id={open} onClose={() => { setOpen(null); if (sp.has('alert')) put('alert', ''); }} onChange={r.reload} />}
   </>;
 }
@@ -41,6 +49,19 @@ const actionsHelp: [string, string, string][] = [
   ['closed', tr('Wyjaśnione, zamknij', 'Resolved, close'), tr('sprawdzone: zmiana była zamierzona albo problem usunięto. Alert znika z listy nowych.', 'checked: the change was intended or the problem was fixed. The alert leaves the new list.')],
   ['false_positive', tr('Fałszywy alarm', 'False positive'), tr('reguła zadziałała niepotrzebnie. Takie alerty widać osobno, co pomaga dostroić reguły.', 'the rule fired needlessly. These alerts are listed separately, which helps tune the rules.')],
 ];
+
+/** Jedna decyzja i jedna notatka dla zaznaczonych alertów. */
+function Bulk({ sel, status, onClear, onDone }: { sel: Alert[]; status: string; onClear: () => void; onDone: (text: string) => void }) {
+  const [note, setNote] = useState(''); const [err, setErr] = useState<string>(); const [busy, setBusy] = useState(false); const serious = sel.filter(a => a.severity === 'critical' || a.severity === 'high').length;
+  const send = (to: string, label: string) => {
+    if (!confirm(`${label}: ${n(sel.length)}${serious ? tr(` (w tym krytyczne i wysokie: ${serious})`, ` (critical and high among them: ${serious})`) : ''}. ${tr('Kontynuować?', 'Continue?')}`)) return;
+    setErr(undefined); setBusy(true);
+    api<{ changed: number; skipped: number }>('/alerts/bulk', 'POST', { alerts: sel.map(a => ({ id: a.id, status: a.status, lastEvent: a.lastEvent })), status: to, note }).then(x => onDone(tr(`Zmienione alerty: ${x.changed}.`, `Alerts changed: ${x.changed}.`) + (x.skipped ? tr(` Pominięte: ${x.skipped}, bo mają już ten status, doszły do nich nowe zdarzenia albo ktoś je w międzyczasie zmienił. Sprawdź je jeszcze raz.`, ` Skipped: ${x.skipped}, because they already have this status, received new events or were changed by someone meanwhile. Check them again.`) : '')), e => { setBusy(false); setErr((e as Error).message); });
+  };
+  return <div className="card" style={{ marginBottom: 12, position: 'sticky', top: 60, zIndex: 10 }}><Err e={err} /><div className="chips"><b>{tr('Zaznaczone', 'Selected')}: {n(sel.length)}</b><button className="btn link small" onClick={onClear}>{tr('odznacz', 'clear')}</button>
+    <input style={{ flex: 1, minWidth: 220 }} aria-label={tr('Wspólna notatka', 'Shared note')} placeholder={tr('Wspólna notatka (nieobowiązkowa), trafi do historii każdego alertu', 'Shared note (optional), added to the history of each alert')} value={note} maxLength={2000} onChange={e => setNote(e.target.value)} />
+    {actionsHelp.filter(([k]) => k !== status).map(([k, label, help]) => <button key={k} className={'btn' + (k === 'closed' ? ' primary' : '')} title={help} disabled={busy} onClick={() => send(k, label)}>{label}</button>)}</div></div>;
+}
 
 function AlertDrawer({ id, onClose, onChange }: { id: string; onClose: () => void; onChange: () => void }) {
   const r = useApi<{ alert: Alert; rule: Rule | null; notes: { id: string; author: string; status: string; note: string; createdAt: string }[]; canHandle: boolean }>(`/alerts/${id}`); const [note, setNote] = useState(''); const [err, setErr] = useState<string>(); const a = r.data?.alert;

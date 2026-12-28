@@ -108,6 +108,16 @@ Warto wiedzieć:
 - Reguła działa od zapisania; nie przegląda wstecz eventów sprzed zapisu.
 - Zapis, zmiana i usunięcie reguły trafiają do dziennika panelu. Usunięcie reguły nie usuwa alertów, które już utworzyła.
 
+### Eksport i import
+**Eksportuj wszystkie** zapisuje reguły własne do jednego pliku JSON, a **Eksportuj** przy regule tylko tę jedną. **Importuj** wczytuje taki plik, także z innej instalacji. Najpierw pokazuje, co się stanie z każdą regułą, i nic nie zapisuje, dopóki nie potwierdzisz.
+
+- Gdy reguła o tym samym id albo nazwie już jest, wybierasz: zostawić obecną, zastąpić ją albo dodać kopię. Identyczne reguły są pomijane.
+- **Wczytaj jako wyłączone** pozwala najpierw sprawdzić reguły, np. w podglądzie z ostatnich 7 dni.
+- Panel ostrzega, gdy reguła dotyczy domeny lub SID-u, których ten serwer nie zna: taka reguła nie zadziała, dopóki nie wskażesz obiektów z tej instalacji.
+- Reguły wbudowane i ich progi nie wchodzą do pliku.
+
+Format opisuje [format-regul.md](format-regul.md).
+
 ## Obsługa alertu
 Alert ma jeden z czterech statusów: **Nowy** → **W toku** → **Zamknięty** albo **Fałszywy alarm**. Przyciski pod notatką zmieniają status, a każdy ma pod spodem jedno zdanie o tym, co zrobi:
 
@@ -120,6 +130,13 @@ Alert ma jeden z czterech statusów: **Nowy** → **W toku** → **Zamknięty** 
 | **Otwórz ponownie** | przy zamkniętym alercie: wraca do „W toku” i przypisuje go Tobie |
 
 Notatka nie jest obowiązkowa, ale zostaje w historii alertu razem z nazwą osoby i godziną. Alerty obsługuje rola Operator i wyższe; ✕ w prawym górnym rogu tylko zamyka panel ze szczegółami.
+
+### Wiele alertów naraz
+Zaznacz alerty na liście albo wszystkie widoczne polem w nagłówku tabeli. Filtry ważności i reguły zawężają zaznaczenie, więc wszystkie alerty jednej reguły zamkniesz tak: wybierz regułę, zaznacz wszystkie, **Wyjaśnione, zamknij**. Wspólna notatka trafia do historii każdego z nich.
+
+- Lista pokazuje 500 najnowszych alertów, więc tyle można zmienić za jednym razem. Po zamknięciu pojawią się następne.
+- Alert, do którego po zaznaczeniu doszły nowe zdarzenia albo który ktoś zmienił, zostaje bez zmian, a panel podaje, ile takich było.
+- Pola wyboru są tylko przy alertach z domen, w których masz rolę Operator lub wyższą.
 
 ## Treść zmian GPO
 Na stronie zasady (**Zasady grupy** > nazwa) sekcja **Co się zmieniło w ustawieniach** pokazuje każde ustawienie przed zmianą i po niej, a **Obecne ustawienia** ostatni znany stan. Potrzebny jest skrypt na kontrolerach: [Wdrożenie: treść GPO](instalacja.md#510-treść-gpo-opcjonalnie).
