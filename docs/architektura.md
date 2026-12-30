@@ -47,7 +47,7 @@ flowchart TB
 | 3. Agent -> odbiór | HTTPS 8443 | certyfikaty obu stron; zapora wpuszcza tylko serwer WEC |
 | 4. Agent -> kontrolery (opcjonalne) | LDAPS 636, StartTLS 389 albo LDAP 389 z podpisem | konto tylko do odczytu w każdej domenie: certyfikat, hasło albo gMSA agenta; wybór w panelu |
 | 5. Przeglądarka -> panel | HTTPS 443 | SSO przez Kerberos albo formularz; prawa z grup AD domeny użytkowników |
-| Usługi -> baza | Kerberos, bez haseł | odbiór `gmsa-admoning$`, panel `gmsa-admon$`, utrzymanie `gmsa-admonmnt$` |
+| Usługi -> baza | Kerberos, bez haseł | odbiór `gmsa-admoning$`, panel `gmsa-admon$`, utrzymanie `gmsa-admonmnt$`; `gmsa-admonsch$` tylko przy aktualizacji schematu |
 
 Pełna tabela portów, także ruch do kontrolerów i do CRL: [Wdrożenie: ruch sieciowy](instalacja.md#3-ruch-sieciowy). Konta i prawa: [Wdrożenie: konta i uprawnienia](instalacja.md#4-konta-i-uprawnienia).
 
@@ -98,9 +98,8 @@ flowchart LR
     PAN -- "zapis" --> PT[("role, alerty,<br/>wyszukiwania")]
     PAN -- "tylko dopisuje" --> PA[("dziennik panelu")]
     MNT["Utrzymanie"] -- "całe miesiące:<br/>do archiwum" --> EV
-    PUR["Polecenie purge<br/>człowiek na serwerze, hasło do bazy"] -- "usuwa całe miesiące" --> EV
-    MNT -- "dopisuje wpis<br/>ze skrótem poprzedniego" --> ML[("dziennik utrzymania")]
-    PUR -- "dopisuje wpis" --> ML
+    PUR["Polecenie purge<br/>osoba z grupy czyszczenia"] -- "usuwa całe miesiące" --> EV
+    EV -- "baza sama dopisuje wpis:<br/>konto i skrót poprzedniego" --> ML[("dziennik utrzymania")]
     X["Nikt, także właściciel"] -. "UPDATE i DELETE pojedynczych eventów<br/>oraz wpisów w dziennikach: zablokowane" .-> EV
 ```
 
@@ -122,20 +121,20 @@ flowchart TB
 
 ```mermaid
 sequenceDiagram
-    participant A as Administrator serwera
+    participant A as Osoba z grupy czyszczenia
     participant T as ADMonitoring.Server.exe purge
     participant DB as Baza
     participant W as Dziennik Windows
 
-    A->>T: polecenie, powód, hasło admon_purge
-    T->>DB: logowanie tylko z tego serwera
+    A->>T: polecenie, powód, na własnym koncie Windows
+    T->>DB: logowanie Windows; baza odrzuca konta komputerów i usług
     T->>A: lista miesięcy i liczba eventów
     A->>T: potwierdzenie: przepisuje liczbę eventów
-    T->>DB: wpis w dzienniku utrzymania
+    T->>DB: wpis o początku usuwania
     T->>W: ten sam wpis z nazwą konta
     loop każdy miesiąc, z archiwum i z bazy
         T->>DB: funkcja usuwająca cały miesiąc
-        T->>DB: ile eventów usunięto
+        DB->>DB: w tej samej transakcji wpis: ile, dlaczego i kto
     end
 ```
 

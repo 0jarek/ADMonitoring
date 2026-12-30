@@ -18,8 +18,10 @@ public static class WellKnownSids
 
     private static readonly HashSet<string> BuiltinPrivileged = ["S-1-5-32-544", "S-1-5-32-548", "S-1-5-32-549", "S-1-5-32-550", "S-1-5-32-551"];
     private static readonly HashSet<string> DomainRids = ["512", "516", "517", "518", "519", "520", "526", "527"];
-    private static readonly HashSet<string> PrivilegedNames = new(StringComparer.OrdinalIgnoreCase) { "DnsAdmins", "Exchange Windows Permissions", "Organization Management" };
-    /// <summary>Grupy dające kontrolę nad domeną lub jej kontrolerami.</summary>
+    private static readonly HashSet<string> PrivilegedNames = new(StringComparer.OrdinalIgnoreCase) { "DnsAdmins", "Exchange Windows Permissions", "Organization Management", "ADMonitoring-Admins", "ADMonitoring-Czyszczenie" };
+    /// <summary>Grupy ADMonitoring o innych nazwach niż domyślne: kto do nich wejdzie, może wyłączyć alerty albo usunąć dowody.</summary>
+    public static void AddOwnGroups(AccessOptions o) { foreach (var g in new[] { o.AdminGroup, o.PurgeGroup }) if (g.Length > 0) PrivilegedNames.Add(g[(g.LastIndexOf('\\') + 1)..]); }
+    /// <summary>Grupy dające kontrolę nad domeną, jej kontrolerami albo nad ADMonitoring.</summary>
     public static bool IsPrivilegedGroup(string? sid, string? name) =>
         sid is not null && (BuiltinPrivileged.Contains(sid) || sid.StartsWith("S-1-5-21-", StringComparison.Ordinal) && DomainRids.Contains(sid[(sid.LastIndexOf('-') + 1)..])) || name is not null && PrivilegedNames.Contains(name);
     /// <summary>Wszystkie takie grupy z katalogu, bez względu na jego wielkość.</summary>

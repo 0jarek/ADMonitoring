@@ -144,13 +144,14 @@ Wszystkie w `<DOMENA_UŻ>`, hasło pobiera tylko komputer `<SERWER>`.
 |---|---|---|---|---|
 | `gmsa-admoning$` | `ADMonitoringIngest` (odbiór) | logowanie jako usługa; odczyt programu; odczyt klucza certyfikatu `<SERWER>` | rola `admon_ingest`: **tylko dopisuje** eventy; zapisuje stan agenta i kopię katalogu; z ustawień panelu widzi tylko konfigurację synchronizacji. Nie czyta eventów, nie zmienia ich i nie usuwa | brak |
 | `gmsa-admon$` | `ADMonitoringPanel` (panel) | logowanie jako usługa; odczyt programu; zapis do `D:\ADMonitoring\panel-data` (klucze sesji); odczyt klucza certyfikatu | rola `admon_panel`: **tylko czyta** eventy i archiwum; zapisuje tabele panelu (role, alerty, notatki, ustawienia, zapisane wyszukiwania, dziennik panelu) | odczyt jak zwykły użytkownik; SPN `HTTP/<SERWER>` dla SSO |
-| `gmsa-admonmnt$` | `ADMonitoringMaintenance` (utrzymanie) | logowanie jako usługa; odczyt programu | rola `admon_owner`: właściciel baz; jako jedyne zmienia schemat, przenosi miesiące do archiwum. Pojedynczego eventu nie zmieni ani nie usunie (blokuje to wyzwalacz) | odczyt jak zwykły użytkownik |
+| `gmsa-admonmnt$` | `ADMonitoringMaintenance` (utrzymanie) | logowanie jako usługa; odczyt programu | rola `admon_maintenance`: zakłada partycje i przenosi do archiwum miesiące, którym minął termin. Nie zmienia schematu, polityki ani dziennika | odczyt jak zwykły użytkownik |
+| `gmsa-admonsch$` | `ADMonitoringSchema`, uruchamiana tylko przez instalator | logowanie jako usługa; odczyt programu | rola `admon_owner`: właściciel baz, zakłada i aktualizuje schemat | odczyt jak zwykły użytkownik |
 | `gmsa-admondb$` | `ADMonitoringDB` (PostgreSQL) | logowanie jako usługa; zapis tylko do katalogu danych bazy | uruchamia serwer bazy | SPN `POSTGRES/<SERWER>` dla logowania usług do bazy |
 
 Ręcznie, na kontrolerze `<DOMENA_UŻ>` (to samo robi `ad-gmsa.ps1`):
 ```powershell
 $pc = Get-ADComputer <SERWER-krótka-nazwa>
-foreach ($n in 'gmsa-admon', 'gmsa-admoning', 'gmsa-admonmnt', 'gmsa-admondb') {
+foreach ($n in 'gmsa-admon', 'gmsa-admoning', 'gmsa-admonmnt', 'gmsa-admonsch', 'gmsa-admondb') {
     New-ADServiceAccount $n -DNSHostName "$n.<DOMENA_UŻ>" -PrincipalsAllowedToRetrieveManagedPassword $pc -KerberosEncryptionType AES128, AES256
 }
 setspn -S HTTP/<SERWER> <NB>\gmsa-admon$
@@ -161,7 +162,7 @@ Test-ADServiceAccount gmsa-admon
 ```
 (`<NB>` to nazwa NetBIOS `<DOMENA_UŻ>`.) Jeśli domena nie ma klucza KDS: `Add-KdsRootKey -EffectiveImmediately`, a konta zakłada się po 10 godzinach, gdy klucz się zreplikuje.
 
-Role bazy zakłada `install-postgres.ps1`. Usługi logują się do bazy tylko przez Kerberos (SSPI) i tylko z `<SERWER>`. Osobna rola `admon_purge` z hasłem służy wyłącznie do ręcznego usuwania danych. Superużytkownik `postgres` nie ma wpisu w `pg_hba.conf`, więc nikt się na niego nie zaloguje. Przy SQL Serverze role i prawa są takie same (`sqlserver-bazy.sql`). Prawa wymusza baza, nie aplikacja; sprawdzają to testy na obu silnikach.
+Role bazy zakłada `install-postgres.ps1`. Usługi logują się do bazy tylko przez Kerberos (SSPI) i tylko z `<SERWER>`. Rola `admon_purge` służy wyłącznie do ręcznego usuwania danych; logują się na nią osoby z grupy `ADMonitoring-Czyszczenie`, na własnych kontach. Superużytkownik `postgres` nie ma wpisu w `pg_hba.conf`, więc nikt się na niego nie zaloguje. Przy SQL Serverze role i prawa są takie same (`sqlserver-bazy.sql`). Prawa wymusza baza, nie aplikacja; sprawdzają to testy na obu silnikach.
 
 ### 4.3 Konto synchronizacji katalogu (opcjonalne)
 Potrzebne tylko wtedy, gdy synchronizacja jest włączona. Sposób logowania wybiera się w panelu, osobno dla każdej domeny:
@@ -204,10 +205,11 @@ Konto usługi agenta nie wymaga przygotowania. Działa tylko tam, gdzie kontrole
 Klucze powstają na danej maszynie, nie da się ich wyeksportować i nigdy jej nie opuszczają. Szablony zakłada `ca-szablony.ps1`, a wystawiać z nich mogą tylko Domain Admins i Enterprise Admins lasu z CA. Certyfikaty WEF (źródła i WEC) są częścią konfiguracji WEF, nie ADMonitoring.
 
 ### 4.5 Grupy dostępu do panelu
-Dwie grupy globalne w `<DOMENA_UŻ>` (to samo robi `ad-grupy.ps1`):
+Trzy grupy globalne w `<DOMENA_UŻ>` (to samo robi `ad-grupy.ps1`):
 ```powershell
 New-ADGroup ADMonitoring        -GroupScope Global -GroupCategory Security -Description 'ADMonitoring: wejście do panelu'
 New-ADGroup ADMonitoring-Admins -GroupScope Global -GroupCategory Security -Description 'ADMonitoring: pełna administracja panelem'
+New-ADGroup ADMonitoring-Czyszczenie -GroupScope Global -GroupCategory Security -Description 'ADMonitoring: usuwanie danych po okresie przechowywania'
 Add-ADGroupMember ADMonitoring-Admins -Members <osoba1>, <osoba2>
 ```
 
@@ -215,6 +217,7 @@ Add-ADGroupMember ADMonitoring-Admins -Members <osoba1>, <osoba2>
 |---|---|
 | `ADMonitoring` | wejście do panelu. Po instalacji ma rolę Odczyt we wszystkich domenach; przydział można zmienić lub odebrać |
 | `ADMonitoring-Admins` | wejście i zawsze pełne prawa we wszystkich domenach. Tylko jej członkowie zmieniają synchronizację katalogu, powiadomienia i harmonogram raportów. Odebrać te prawa można tylko w AD |
+| `ADMonitoring-Czyszczenie` | usuwanie danych i zmiana polityki przechowywania poleceniem `purge` na serwerze. Nie daje wejścia do panelu. Domyślnie pusta, zob. [Usuwanie danych](#usuwanie-danych) |
 
 Dalsze prawa nadaje się w panelu (**Administracja > Dostęp**) dowolnej grupie z `<DOMENA_UŻ>`, osobno dla każdej domeny:
 
@@ -246,6 +249,7 @@ Na kontrolerze `<DOMENA_UŻ>`:
 .\ad-gmsa.ps1 -Name gmsa-admon    -Computer <SERWER-krótka-nazwa> -Spn HTTP/<SERWER>,HTTP/<SERWER-krótka-nazwa>
 .\ad-gmsa.ps1 -Name gmsa-admoning -Computer <SERWER-krótka-nazwa>
 .\ad-gmsa.ps1 -Name gmsa-admonmnt -Computer <SERWER-krótka-nazwa>
+.\ad-gmsa.ps1 -Name gmsa-admonsch -Computer <SERWER-krótka-nazwa>
 .\ad-gmsa.ps1 -Name gmsa-admondb  -Computer <SERWER-krótka-nazwa> -Spn POSTGRES/<SERWER>
 .\ad-grupy.ps1
 ```
@@ -295,7 +299,7 @@ Według [4.3](#43-konto-synchronizacji-katalogu-opcjonalne), w każdej domenie, 
 ### 5.5 Baza
 **PostgreSQL** na `<SERWER>`. Najpierw zainstaluj [Visual C++ Runtime x64](https://aka.ms/vs/17/release/vc_redist.x64.exe): czysty Windows Server go nie ma, a bez niego baza się nie uruchomi.
 ```powershell
-.\install-postgres.ps1 -Zip pg.zip -DbAccount '<NB>\gmsa-admondb$' -IngestAccount '<NB>\gmsa-admoning$' -PanelAccount '<NB>\gmsa-admon$' -OwnerAccount '<NB>\gmsa-admonmnt$'
+.\install-postgres.ps1 -Zip pg.zip -DbAccount '<NB>\gmsa-admondb$' -IngestAccount '<NB>\gmsa-admoning$' -PanelAccount '<NB>\gmsa-admon$' -MaintenanceAccount '<NB>\gmsa-admonmnt$' -SchemaAccount '<NB>\gmsa-admonsch$'
 ```
 Baza nie ma żadnego hasła. Wchodzą do niej tylko trzy konta usług, przez Kerberos i tylko z tego serwera.
 
@@ -309,16 +313,16 @@ Express wystarcza tylko do prób: baza ma w nim limit 10 GB.
 ### 5.6 Serwer aplikacji
 Na `<SERWER>`:
 ```powershell
-.\install-server.ps1 -Zip server.zip -Settings server.json -IngestAccount '<NB>\gmsa-admoning$' -PanelAccount '<NB>\gmsa-admon$' -MaintenanceAccount '<NB>\gmsa-admonmnt$' -AgentIp <adres WEC>
+.\install-server.ps1 -Zip server.zip -Settings server.json -IngestAccount '<NB>\gmsa-admoning$' -PanelAccount '<NB>\gmsa-admon$' -MaintenanceAccount '<NB>\gmsa-admonmnt$' -SchemaAccount '<NB>\gmsa-admonsch$' -AgentIp <adres WEC>
 ```
 Skrypt instaluje trzy usługi, nadaje uprawnienia z [4.2](#42-konta-serwera-aplikacji) i otwiera w zaporze 443 dla wszystkich oraz 8443 tylko dla `-AgentIp`.
 
-### Hasło do usuwania danych
-Po zainstalowaniu serwera, raz, na `<SERWER>`:
+### Usuwanie danych
+Dane może usuwać tylko osoba z grupy AD `ADMonitoring-Czyszczenie`. Pusta grupa oznacza, że nikt; reszta działa normalnie. PostgreSQL nie zna grup AD, dlatego po każdej zmianie jej składu uruchom na `<SERWER>`:
 ```powershell
-.\haslo-czyszczenia.ps1        # losowe hasło, pokazane raz; -Ask: własne
+.\konta-bazy.ps1 -SchemaAccount '<NB>\gmsa-admonsch$'
 ```
-Skrypt zakłada rolę `admon_purge`; ponowne uruchomienie zmienia hasło. Bez tego kroku nikt nie usunie danych, a reszta działa normalnie. Na SQL Serverze konto zakłada administrator SQL (koniec pliku `sqlserver-bazy.sql`). Użycie: [Instrukcja: retencja i usuwanie](instrukcja.md#retencja-i-usuwanie).
+Skrypt wypisze, kto ma to prawo. Osoba usunięta z grupy traci je w poleceniu `purge` po ponownym zalogowaniu, a w samej bazie dopiero po tym skrypcie. Grupa i osoby muszą być w tej samej domenie. Inną nazwę grupy podaj w `-PurgeGroup` i w `Access:PurgeGroup`. Na SQL Serverze skrypt nie jest potrzebny: prawo ma cała grupa. Użycie: [Instrukcja: retencja i usuwanie](instrukcja.md#retencja-i-usuwanie).
 
 ### 5.7 Agent
 Na `<WEC>`:
@@ -388,7 +392,7 @@ Kto utworzył, zmienił, usunął lub odczytał plik na serwerach Windows. **Na 
 ```powershell
 .\baza-plikow.ps1
 ```
-   Na SQL Serverze uruchom ponownie `sqlserver-bazy.sql`, dopisz ustawienie i uruchom ponownie trzy usługi serwera.
+   Na SQL Serverze uruchom ponownie `sqlserver-bazy.sql`, dopisz ustawienie, uruchom usługę `ADMonitoringSchema`, a gdy się zatrzyma, uruchom ponownie trzy usługi serwera.
 
 3. **Audyt**, raz, na kontrolerze domeny. `-Ou` to jednostka z serwerami plików, bez kontrolerów. Dziennik Security na tych serwerach urośnie do 1 GB (`-LogMB`):
 ```powershell
@@ -421,17 +425,22 @@ Kopia zapasowa i antywirus czytają wszystko. Ich odczyty pomija ustawienie w `D
 4. Przy synchronizacji: w **Administracja > Katalog AD** każda domena ma świeżą datę i liczbę obiektów.
 
 ## 7. Aktualizacja
-`publish.sh`, potem ponownie `install-server.ps1` i `install-agent.ps1` z tymi samymi parametrami (`-Settings` można pominąć, plik zostaje). Schemat bazy aktualizuje usługa utrzymania; w tym czasie agent trzyma eventy u siebie i nic nie ginie.
+`publish.sh`, potem ponownie `install-server.ps1` i `install-agent.ps1` z tymi samymi parametrami (`-Settings` można pominąć, plik zostaje). Schemat bazy aktualizuje `install-server.ps1`; w tym czasie agent trzyma eventy u siebie i nic nie ginie.
 
-**Z 1.5 do 1.6:** dane po okresie retencji nie usuwają się już same, a w panelu nie ma wniosków o usunięcie. Żeby móc usuwać, uruchom raz [`haslo-czyszczenia.ps1`](#hasło-do-usuwania-danych). Wpis `FourEyes` w ustawieniach nic już nie robi, można go skasować.
+**Z 1.5 do 1.6:** dane po okresie retencji nie usuwają się już same, a w panelu nie ma wniosków o usunięcie. Kto może usuwać, opisuje [Usuwanie danych](#usuwanie-danych). Wpis `FourEyes` w ustawieniach nic już nie robi, można go skasować.
 
-**Do 1.13:** wystarczy zaktualizować serwer.
+**Do 1.13:** zmieniają się konta w bazie, więc przed aktualizacją serwera są dwa jednorazowe kroki. Agentów nie trzeba aktualizować.
+1. Na kontrolerze `<DOMENA_UŻ>`: `ad-gmsa.ps1 -Name gmsa-admonsch -Computer <SERWER-krótka-nazwa>` i `ad-grupy.ps1`. Do grupy `ADMonitoring-Czyszczenie` dodaj osoby, które mogą usuwać dane, albo zostaw ją pustą.
+2. Na `<SERWER>`: `konta-bazy.ps1 -SchemaAccount '<NB>\gmsa-admonsch$'`. Na SQL Serverze zamiast tego uruchom ponownie `sqlserver-bazy.sql` z parametrami z nagłówka.
+3. Od razu potem `install-server.ps1` z dodatkowym `-SchemaAccount '<NB>\gmsa-admonsch$'`. Między krokiem 2 i 3 zbieranie działa, stoi tylko archiwizacja.
+
+Hasło `admon_purge` i opcje `--user` i `--operator` przestają działać. Zadania harmonogramu, które usuwały dane jako SYSTEM, trzeba zastąpić ręcznym poleceniem.
 
 **Do 1.12.1:** zaktualizuj serwer. Agenty (AD i plików) mają tylko dokładniejsze pilnowanie limitu kolejki, więc można je zaktualizować później.
 
 **Do 1.12:** nowości są tylko w panelu, więc wystarczy zaktualizować serwer; baza się nie zmienia.
 
-**Do 1.11.1:** poprawka alertów masowych na plikach i reguł własnych z progiem: przy nadrabianiu zaległości mogły pominąć całą serię. Jeśli `purge` uruchamia zadanie albo zdalne narzędzie, dopisz [`--operator`](instrukcja.md#retencja-i-usuwanie).
+**Do 1.11.1:** poprawka alertów masowych na plikach i reguł własnych z progiem: przy nadrabianiu zaległości mogły pominąć całą serię. Od 1.13 `purge` działa tylko na koncie osoby.
 
 **Do 1.11:** audyt plików jest wyłączony, dopóki nie przejdziesz kroku [5.13](#513-serwery-plików-opcjonalnie). Później przy każdej aktualizacji uruchom też `install-agent-pliki.ps1`.
 

@@ -12,8 +12,9 @@ switch (role)
     case "ingest": await RunIngest(); break;
     case "panel": await RunPanel(); break;
     case "maintenance": await RunMaintenance(); break;
+    case "schema": return await RunSchema();
     case "purge": return await RunPurge();
-    default: Console.Error.WriteLine("Użycie: ADMonitoring.Server ingest|panel|maintenance|purge"); return 2;
+    default: Console.Error.WriteLine("Użycie: ADMonitoring.Server ingest|panel|maintenance|schema|purge"); return 2;
 }
 return 0;
 
@@ -61,28 +62,40 @@ async Task RunMaintenance()
 {
     var b = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { Args = args[1..], ContentRootPath = AppContext.BaseDirectory });
     AddService(b.Services, "ADMonitoringMaintenance");
-    var o = b.Configuration.GetSection("Maintenance").Get<MaintenanceOptions>() ?? new();
     var store = StorageSetup.Maintenance(b.Configuration);
     b.Services.AddSingleton(store); b.Services.AddSingleton<MaintenanceRunner>();
-    b.Services.AddSingleton(o); b.Services.AddHostedService<MaintenanceWorker>();
+    b.Services.AddHostedService<MaintenanceWorker>();
     if (StorageSetup.FileMaintenance(b.Configuration) is { } files) b.Services.AddSingleton(files).AddHostedService<FileMaintenanceWorker>();
     await b.Build().RunAsync();
 }
 
-// usuwanie danych: tylko stąd, ręcznie, przez administratora tego serwera i z hasłem do bazy
+// schemat: uruchamia instalator, na koncie właściciela baz, którego nie używa żadna inna usługa
+async Task<int> RunSchema()
+{
+    var b = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { Args = args[1..], ContentRootPath = AppContext.BaseDirectory });
+    AddService(b.Services, "ADMonitoringSchema"); b.Services.AddSingleton(b.Configuration.GetSection("Maintenance").Get<MaintenanceOptions>() ?? new()); b.Services.AddHostedService<SchemaWorker>();
+    b.Logging.AddFilter<Microsoft.Extensions.Logging.EventLog.EventLogLoggerProvider>("ADMonitoring", LogLevel.Information);      // instalator czeka na wpis 1001
+    await b.Build().RunAsync(); return Environment.ExitCode;
+}
+
+// usuwanie danych: tylko stąd, ręcznie, na koncie osoby z grupy czyszczenia
 async Task<int> RunPurge()
 {
     if (OperatingSystem.IsWindows()) Console.OutputEncoding = System.Text.Encoding.UTF8;
     var verb = args.ElementAtOrDefault(1); if (verb is not ("list" or "delete" or "policy")) { Console.Error.WriteLine(PurgeCommand.Usage); return 2; }
     try
     {
-        var x = PurgeCommand.Options(args[2..]); var user = x.GetValueOrDefault("--user");
+        var x = PurgeCommand.Options(args[2..]);
         var conf = new ConfigurationBuilder().SetBasePath(AppContext.BaseDirectory).AddJsonFile("appsettings.json").AddJsonFile("appsettings.Production.json", true).AddEnvironmentVariables().Build();
-        var pg = StorageSetup.IsPostgres(conf);
-        var store = StorageSetup.Purge(conf, user, pg || user is not null ? PurgeCommand.ReadPassword($"Hasło konta {(pg ? "admon_purge" : user)}: ") : null, x.ContainsKey("--files"));
-        var who = $"{Environment.UserDomainName}\\{Environment.UserName}";
+        // PostgreSQL zna osoby z ostatniego uruchomienia konta-bazy.ps1, a grupa mogła się od tego czasu zmienić
+        if (OperatingSystem.IsWindows() && StorageSetup.IsPostgres(conf))
+        {
+            var a = conf.GetSection("Access").Get<AccessOptions>() ?? new(); var group = a.PurgeGroup.Contains('\\') ? a.PurgeGroup : $"{(a.NetBios.Length > 0 ? a.NetBios : a.Domain)}\\{a.PurgeGroup}"; using var id = System.Security.Principal.WindowsIdentity.GetCurrent();
+            if (!new System.Security.Principal.WindowsPrincipal(id).IsInRole(group)) throw new InvalidOperationException($"konto {id.Name} nie należy do grupy {group} (po dodaniu do grupy zaloguj się ponownie)");
+        }
+        var store = StorageSetup.Purge(conf, x.ContainsKey("--files"));
         void WindowsLog(string m) { if (OperatingSystem.IsWindows()) System.Diagnostics.EventLog.WriteEntry("ADMonitoringMaintenance", m, System.Diagnostics.EventLogEntryType.Warning, 1000); }
-        return await new PurgeCommand(store, Console.Out, q => { Console.Write(q); return Console.ReadLine(); }, WindowsLog, who).RunAsync(verb, x, DateTime.UtcNow, default);
+        return await new PurgeCommand(store, Console.Out, q => { Console.Write(q); return Console.ReadLine(); }, WindowsLog).RunAsync(verb, x, DateTime.UtcNow, default);
     }
     catch (Exception ex) when (ex is InvalidOperationException or System.Data.Common.DbException) { Console.Error.WriteLine($"BŁĄD: {ex.GetBaseException().Message}"); return 1; }
 }
@@ -91,6 +104,7 @@ async Task RunPanel()
 {
     var b = Web("ADMonitoringPanel"); var o = b.Configuration.GetSection("Panel").Get<PanelOptions>() ?? new(); var access = b.Configuration.GetSection("Access").Get<AccessOptions>() ?? new();
     if (access.Domain.Length == 0) throw new InvalidOperationException("Ustaw Access:Domain.");
+    WellKnownSids.AddOwnGroups(access);
     b.Services.AddSingleton(access); b.Services.AddSingleton(StorageSetup.Panel(b.Configuration)); b.Services.AddSingleton(new AdLookup(access));
     b.Services.AddSingleton<MonitoredDomains>(); b.Services.AddSingleton<AccessService>(); b.Services.AddHttpContextAccessor(); b.Services.AddSingleton<NameResolver>(); b.Services.AddHostedService<AlertEngine>();
     var files = new FileFeature(StorageSetup.FilePanel(b.Configuration)); b.Services.AddSingleton(files); if (files.Store is not null) b.Services.AddHostedService<FileAlertEngine>();

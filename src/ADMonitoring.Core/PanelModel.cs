@@ -240,4 +240,6 @@ public interface IPanelStore
     /// <summary>Najstarszy event w bazie głównej i w archiwum.</summary>
     Task<DateTime?> OldestEventAsync(CancellationToken ct);
     Task<IReadOnlyList<MaintenanceLogEntry>> MaintenanceLogAsync(CancellationToken ct);
+    /// <summary>Usunięcia z archiwum: osobna baza, więc osobny dziennik.</summary>
+    Task<IReadOnlyList<MaintenanceLogEntry>> ArchiveLogAsync(CancellationToken ct);
 }

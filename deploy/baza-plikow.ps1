@@ -7,7 +7,7 @@ try {
     $sql = "SELECT 'CREATE DATABASE admonitoring_files OWNER admon_owner' WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'admonitoring_files')\gexec`nREVOKE ALL ON DATABASE admonitoring_files FROM PUBLIC;`nGRANT CONNECT ON DATABASE admonitoring_files TO admon_panel;`nGRANT CONNECT, TEMP ON DATABASE admonitoring_files TO admon_ingest;`n"
     Invoke-DbSuperuser $sql $Dir $Data {
         $hba = [IO.File]::ReadAllText("$Data\pg_hba.conf")
-        $new = [regex]::Replace($hba, '(?m)^host (admonitoring\S*) (admon_ingest|admon_panel|admon_owner|admon_purge) ', { param($m) if ($m.Groups[1].Value -match 'admonitoring_files') { $m.Value } else { "host $($m.Groups[1].Value),admonitoring_files $($m.Groups[2].Value) " } })
+        $new = [regex]::Replace($hba, '(?m)^host (admonitoring\S*) (admon_ingest|admon_panel|admon_owner|admon_maintenance|admon_purge) ', { param($m) if ($m.Groups[1].Value -match 'admonitoring_files') { $m.Value } else { "host $($m.Groups[1].Value),admonitoring_files $($m.Groups[2].Value) " } })
         if ($new -ne $hba) { [IO.File]::WriteAllText("$Data\pg_hba.conf", $new, (New-Object Text.UTF8Encoding $false)) }
     }
     $j = [IO.File]::ReadAllText($Settings) | ConvertFrom-Json
@@ -15,6 +15,7 @@ try {
     if ($j.Storage.FilesConnectionString -ne $cs) {
         $j.Storage | Add-Member FilesConnectionString $cs -Force; [IO.File]::WriteAllText($Settings, ($j | ConvertTo-Json -Depth 10), (New-Object Text.UTF8Encoding $false))
     }
+    if (Get-Service ADMonitoringSchema -ErrorAction SilentlyContinue) { Invoke-Schema }
     foreach ($s in 'ADMonitoringMaintenance', 'ADMonitoringIngest', 'ADMonitoringPanel') { if (Get-Service $s -ErrorAction SilentlyContinue) { Restart-Service $s -Force; "${s}: $((Get-Service $s).Status)" } }
     "baza admonitoring_files gotowa, ustawienie zapisane w $Settings"
     exit 0

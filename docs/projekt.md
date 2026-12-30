@@ -6,7 +6,7 @@
 3. Wysyła paczki do usługi **odbioru**. Paczkę kasuje dopiero po potwierdzeniu zapisu w bazie, więc niedostępność serwera aplikacji niczego nie gubi.
 4. Odbiór zapisuje paczkę w jednej transakcji. Brakujące SID-y wykonawców uzupełnia z katalogu AD.
 5. **Panel** czyta bazę i co chwilę sprawdza reguły alertów.
-6. **Utrzymanie** zakłada schemat i partycje, archiwizuje. Dane usuwa tylko ręczne polecenie `purge`.
+6. **Utrzymanie** zakłada partycje i archiwizuje; schemat zakłada instalator na osobnym koncie. Dane usuwa tylko ręczne polecenie `purge`.
 
 Agent raz na godzinę synchronizuje też z kontrolerów listę kont, grup, członkostw i GPO.
 
@@ -45,7 +45,7 @@ Na żywo w środowisku testowym, 2026-12-11 (PostgreSQL 18, serwer WEC i serwer 
 | Odczyt pliku z folderu pod nadzorem (1.11) | alert dla osoby spoza grupy; usunięcie pliku przez członka grupy alertu nie tworzy |
 | Rola tylko dla jednej domeny | operator z rolą w jednej domenie obsłuży alert i wyeksportuje CSV, w innej domenie dostaje 403 |
 
-Testy automatyczne: 272, w tym ten sam zestaw dla PostgreSQL 18 i SQL Server 2022.
+Testy automatyczne: 281, w tym ten sam zestaw dla PostgreSQL 18 i SQL Server 2022.
 
 Niesprawdzone na żywo: archiwizacja i usuwanie na danych testowych (są za młode; sprawdzają to testy), archiwizacja dziennika WEC dokładnie w chwili odczytu, kasowanie archiwów WEC po 30 dniach, dłuższa awaria serwera WEC.
 
@@ -61,8 +61,8 @@ Niesprawdzone na żywo: archiwizacja i usuwanie na danych testowych (są za mło
 - **Jeden serwer:** brak wysokiej dostępności i automatycznych kopii zapasowych. Kopię bazy trzeba ustawić osobno.
 - **SQL Server:** instalację na Windows z gMSA sprawdzono w labie na wersji Express, z bazą na tym samym serwerze. Baza na osobnym serwerze i instancja nazwana nie były sprawdzone.
 - **Konfiguracja agenta i serwera** jest w pliku `appsettings.Production.json` obok programu (instalatory przyjmują go parametrem `-Settings` i zostawiają przy aktualizacji). Zmiana wymaga restartu usługi.
-- **Operator przy `purge`:** `--operator` zapisuje to, co podano. Program nie sprawdza, kto uruchomił zadanie, więc powiązanie z osobą trzeba potwierdzić w systemie zgłoszeń albo dzienniku narzędzia, które je uruchomiło.
-- **Konto utrzymania** jest właścicielem baz (na SQL Serverze `db_owner`), więc kto je przejmie, może obejść zabezpieczenia dzienników. Rozdzielenie go od konta aktualizacji schematu jest planowane.
+- **Usuwanie na PostgreSQL:** baza zna osoby z ostatniego uruchomienia `konta-bazy.ps1`. Kto wypadł z grupy, straci prawo w samej bazie dopiero po ponownym uruchomieniu skryptu.
+- **Konto utrzymania** może usunąć z głównej bazy miesiąc, któremu minął termin archiwizacji, bez skopiowania go; zostaje po tym wpis. Główna baza nie widzi archiwum, więc sama tego nie sprawdzi.
 - **Reguły własne z progiem** liczą eventy od uruchomienia usługi panelu; seria rozciągnięta na restart może nie dać alertu. Reguły nie łączą różnych zdarzeń w kolejności i nie sprawdzają braku zdarzeń.
 
 ## Dalsze kroki

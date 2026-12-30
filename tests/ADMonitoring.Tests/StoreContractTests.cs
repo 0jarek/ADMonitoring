@@ -5,7 +5,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace ADMonitoring.Tests;
 
 /// <summary>Trzy połączenia, każde na swoim koncie, jak w prawdziwej instalacji.</summary>
-public sealed record Stores(IIngestStore Ingest, IPanelStore Panel, IMaintenanceStore Maintenance, IPurgeStore Purge);
+public sealed record Stores(IIngestStore Ingest, IPanelStore Panel, IMaintenanceStore Maintenance, IPurgeStore Purge, IMaintenanceStore Schema);
 
 /// <summary>Wymagania wobec każdego silnika bazy. Nowy silnik: klasa pochodna z Create, Exec i OwnerScalar.</summary>
 public abstract partial class StoreContract
@@ -73,7 +73,7 @@ public abstract partial class StoreContract
     public async Task Panel_cannot_touch_events_or_policy_or_its_audit()
     {
         var s = await Create(); await s.Ingest.InsertAsync([E(1)], default); await s.Panel.AuditAsync("S-1", "a", null, "login", "", default);
-        foreach (var sql in new[] { "UPDATE events SET computer = 'x'", "DELETE FROM events", "DROP TABLE events", "UPDATE retention_policy SET delete_after_months = 1", "DELETE FROM panel_audit", "UPDATE maintenance_requests SET status = 'approved'", "SELECT admon_purge_month('2020-01-01')", "EXEC admon_purge_month '2020-01-01'", "DELETE FROM maintenance_log", "UPDATE install_settings SET value = 'off'", "DELETE FROM agent_status" })
+        foreach (var sql in new[] { "UPDATE events SET computer = 'x'", "DELETE FROM events", "DROP TABLE events", "UPDATE retention_policy SET delete_after_months = 1", "DELETE FROM panel_audit", "UPDATE maintenance_requests SET status = 'approved'", "SELECT admon_purge_month('2020-01-01', 'powód')", "EXEC admon_purge_month '2020-01-01', 'powód'", "DELETE FROM maintenance_log", "UPDATE install_settings SET value = 'off'", "DELETE FROM agent_status" })
             await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => Exec("panel", sql));
     }
 
@@ -84,7 +84,7 @@ public abstract partial class StoreContract
         await Exec("owner", "INSERT INTO install_settings (\"key\", value) VALUES ('test', 'on')");
         foreach (var sql in new[] { "UPDATE events SET computer = 'x'", "DELETE FROM events", "DELETE FROM panel_audit", "UPDATE maintenance_log SET details = 'x'", "DELETE FROM maintenance_log", "UPDATE install_settings SET value = 'off'", "DELETE FROM install_settings" })
             await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => Exec("owner", sql));
-        await s.Maintenance.InitializeAsync(new(1, 2), default);     // ponowna instalacja z inną konfiguracją
+        await s.Schema.InitializeAsync(new(1, 2), default);     // ponowna instalacja z inną konfiguracją
         Assert.Equal(new(12, 24), await s.Maintenance.PolicyAsync(default));
     }
 
@@ -194,7 +194,7 @@ public abstract partial class StoreContract
     private static async Task<(int Code, string Out)> Purge(IPurgeStore store, DateTime now, string? answer, params string[] args)
     {
         var o = new StringWriter(System.Globalization.CultureInfo.InvariantCulture); var win = new List<string>();
-        try { return (await new PurgeCommand(store, o, _ => answer, win.Add, "LAB\\ala").RunAsync(args[0], PurgeCommand.Options(args[1..]), now, default), o.ToString() + string.Join('\n', win)); }
+        try { return (await new PurgeCommand(store, o, _ => answer, win.Add).RunAsync(args[0], PurgeCommand.Options(args[1..]), now, default), o.ToString() + string.Join('\n', win)); }
         catch (InvalidOperationException ex) { return (-1, ex.Message); }
     }
 
@@ -208,10 +208,11 @@ public abstract partial class StoreContract
         foreach (var bad in new string[][] { ["delete", "--by-policy"], ["delete", "--reason", "porządki"], ["delete", "--before", "2020-1", "--reason", "porządki"], ["delete", "--before", $"{m.AddMonths(1):yyyy-MM}", "--reason", "porządki"], ["delete", "--befor", "2020-01", "--reason", "porządki"], ["delete", "--before", "2020-01", "--by-policy", "--reason", "porządki"] })
             Assert.Equal(-1, (await Purge(s.Purge, now, "1", bad)).Code);
         Assert.Equal(1, (await Purge(s.Purge, now, "tak", "delete", "--by-policy", "--reason", "porządki")).Code); Assert.Equal(5, await Left());
-        var r = await Purge(s.Purge, now, "1", "delete", "--by-policy", "--reason", "porządki"); Assert.Equal(0, r.Code); Assert.Contains(@"LAB\ala", r.Out); Assert.Equal(4, await Left());
+        var r = await Purge(s.Purge, now, "1", "delete", "--by-policy", "--reason", "porządki"); Assert.Equal(0, r.Code); Assert.Contains($"wykonał: {Purger}", r.Out); Assert.Equal(4, await Left());
         Assert.Equal(0, (await Purge(s.Purge, now, "3", "delete", "--before", $"{m:yyyy-MM}", "--reason", "koniec testu")).Code); Assert.Equal(1, await Left());
-        await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => s.Purge.DropMonthAsync(DateOnly.FromDateTime(m), false, default));      // bieżącego miesiąca pilnuje też baza
-        var log = await s.Panel.MaintenanceLogAsync(default); Assert.True(LogChain.IsIntact(log)); Assert.Contains(log, l => l.Operation == "purge" && l.Details.Contains("koniec testu") && l.Details.Contains(@"LAB\ala"));
+        await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => s.Purge.DropMonthAsync(DateOnly.FromDateTime(m), false, "porządki", default));      // bieżącego miesiąca pilnuje też baza
+        var log = await s.Panel.MaintenanceLogAsync(default); Assert.True(LogChain.IsIntact(log)); Assert.Contains(log, l => l.Operation == "purge" && l.Details.Contains("koniec testu") && l.Login == Purger);
+        var arc = await s.Panel.ArchiveLogAsync(default); Assert.True(LogChain.IsIntact(arc)); Assert.Equal(3, arc.Count); Assert.All(arc, l => Assert.Equal(Purger, l.Login));
     }
 
     [SkippableFact]
@@ -238,8 +239,54 @@ public abstract partial class StoreContract
     public async Task Purge_account_cannot_read_or_change_events()
     {
         var s = await Create(); await s.Ingest.InsertAsync([E(1)], default);
-        foreach (var sql in new[] { "SELECT count(*) FROM events", "DELETE FROM events", "DROP TABLE events", "UPDATE retention_policy SET delete_after_months = 1", "DELETE FROM maintenance_log", "UPDATE maintenance_log SET details = 'x'", "SELECT count(*) FROM panel_settings" }) await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => Exec("purge", sql));
-        foreach (var r in new[] { "ingest", "panel" }) foreach (var sql in new[] { "SELECT admon_set_policy(1, 2)", "EXEC admon_set_policy 1, 2" }) await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => Exec(r, sql));
+        foreach (var sql in new[] { "SELECT count(*) FROM events", "DELETE FROM events", "DROP TABLE events", "UPDATE retention_policy SET delete_after_months = 1", "DELETE FROM maintenance_log", "UPDATE maintenance_log SET details = 'x'", "INSERT INTO maintenance_log (id, time, operation, details, previous_hash, hash) VALUES (99, '2026-01-01', 'x', 'x', '', 'x')", "SELECT admon_log('x', 'x')", "EXEC admon_log 'x', 'x'", "SELECT count(*) FROM panel_settings" }) await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => Exec("purge", sql));
+        foreach (var r in new[] { "ingest", "panel" }) foreach (var sql in new[] { "SELECT admon_set_policy(1, 2, 'powód')", "EXEC admon_set_policy 1, 2, 'powód'" }) await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => Exec(r, sql));
+    }
+
+    protected static readonly DateTime T0Log = new(2026, 1, 2, 3, 4, 5, DateTimeKind.Utc);
+    /// <summary>Instalacja z wersji 1.12 po aktualizacji schematu.</summary>
+    protected abstract Task<Stores> CreateOld();
+    /// <summary>Konto komputera, któremu ktoś dał rolę usuwania.</summary>
+    protected abstract Task<IPurgeStore> Machine();
+    protected abstract string Purger { get; }
+
+    [SkippableFact]
+    public async Task Upgrade_keeps_the_old_log_and_policy()
+    {
+        var s = await CreateOld(); Assert.True(await s.Maintenance.IsReadyAsync(default)); Assert.Equal(new(6, null), await s.Panel.PolicyAsync(default));
+        await s.Purge.NoteAsync("po aktualizacji: 日本 🔒 'x'\nlinia", default); var l = await s.Panel.MaintenanceLogAsync(default);
+        Assert.True(LogChain.IsIntact(l)); Assert.Equal([null, "admon_owner", Purger], l.Select(x => x.Login)); Assert.Equal("migrate", l[1].Operation); Assert.False(LogChain.IsIntact(l.Select(x => x with { Login = x.Login is null ? null : "ktoś inny" })));
+        await s.Schema.InitializeAsync(new(1, 2), default); Assert.Equal(3, (await s.Panel.MaintenanceLogAsync(default)).Count);
+    }
+
+    [SkippableFact]
+    public async Task Maintenance_account_can_only_archive_months_that_are_due()
+    {
+        var s = await Create(); var now = DateTime.UtcNow; var m = new DateTime(now.Year, now.Month, 1, 0, 0, 0, DateTimeKind.Utc); var due = DateOnly.FromDateTime(m.AddMonths(-13)); var fresh = DateOnly.FromDateTime(m.AddMonths(-12));
+        await s.Ingest.InsertAsync([E(1, m.AddMonths(-13)), E(2, m.AddMonths(-12))], default); var q = new EventQuery { Domains = Contoso };
+        string Fin(DateOnly d, int n) => this is SqlServerStoreTests ? $"EXEC admon_archive_finish '{d:yyyy-MM-dd}', {n}" : $"SELECT admon_archive_finish('{d:yyyy-MM-dd}', {n})";
+        foreach (var sql in new[] { "DELETE FROM events", "UPDATE events SET computer = 'x'", "TRUNCATE TABLE events", "DROP TABLE events", "INSERT INTO install_settings (\"key\", value) VALUES ('a', 'b')", "UPDATE retention_policy SET archive_after_months = 1", "SELECT count(*) FROM panel_settings", "SELECT count(*) FROM panel_audit", "DELETE FROM maintenance_log",
+            "INSERT INTO maintenance_log (id, time, operation, details, previous_hash, hash) VALUES (99, '2026-01-01', 'x', 'x', '', 'x')", "CREATE TABLE x (a int)", "DROP TRIGGER events_immutable ON events", "DROP TRIGGER events_immutable", "ALTER TABLE events DISABLE TRIGGER ALL", "SELECT admon_log('x', 'x')", "EXEC admon_log 'x', 'x'", "SELECT admon_purge_month('2020-01-01', 'powód')", "EXEC admon_purge_month '2020-01-01', 'powód'",
+            "SELECT admon_set_policy(1, 2, 'powód')", "EXEC admon_set_policy 1, 2, 'powód'", "GRANT admon_owner TO admon_maintenance", "ALTER ROLE db_owner ADD MEMBER u_maintenance", Fin(fresh, 1), Fin(due, 0) })
+            Assert.True(await Refused("maintenance", sql), sql);
+        foreach (var sql in new[] { "DELETE FROM events", "UPDATE events SET computer = 'x'", "TRUNCATE TABLE events", "DROP TABLE events", "SELECT admon_purge_month('2020-01-01', 'powód')", "EXEC admon_purge_month '2020-01-01', 'powód'" }) Assert.True(await Refused("archive-maintenance", sql), sql);
+        await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => s.Maintenance.InitializeAsync(new(1, 2), default)); await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => s.Maintenance.ArchiveMonthAsync(fresh, default));
+        Assert.Equal(2, await s.Panel.CountAsync(q, default)); await Runner(s).RunPolicyAsync(now, default); Assert.Equal(1, await s.Panel.CountAsync(q, default)); Assert.Equal(2, (await s.Panel.EventsAsync(q, null, 10, true, default)).Count);
+        var l = Assert.Single(await s.Panel.MaintenanceLogAsync(default), x => x.Operation == "archive"); Assert.Equal("admon_maintenance", l.Login); Assert.Contains("1 eventów", l.Details);
+    }
+    private async Task<bool> Refused(string role, string sql) { try { await Exec(role, sql); return false; } catch (System.Data.Common.DbException) { return true; } }
+
+    [SkippableFact]
+    public async Task Database_itself_records_who_deleted_and_refuses_machines()
+    {
+        var s = await Create(); var t = DateTime.UtcNow.AddMonths(-3); var month = new DateOnly(t.Year, t.Month, 1); await s.Ingest.InsertAsync([E(1, t)], default); var pc = await Machine();
+        await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => pc.WhoAsync(default)); await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => pc.DropMonthAsync(month, false, "porządki", default)); await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => pc.SetPolicyAsync(new(null, 1), "porządki", default)); await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => pc.NoteAsync("x", default));
+        await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => s.Purge.DropMonthAsync(month, false, " x ", default)); await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => s.Purge.SetPolicyAsync(new(null, 1), null!, default));
+        Assert.Equal(new(12, 24), await s.Panel.PolicyAsync(default)); Assert.Equal(1, await s.Panel.CountAsync(new() { Domains = Contoso }, default)); Assert.Single(await s.Panel.MaintenanceLogAsync(default));
+        // z pominięciem programu, samym SQL-em: ślad i tak jest
+        await Exec("purge", this is SqlServerStoreTests ? $"EXEC admon_purge_month '{month:yyyy-MM-dd}', N'z ręki, bez programu'" : $"SELECT admon_purge_month('{month:yyyy-MM-dd}', 'z ręki, bez programu')");
+        var l = await s.Panel.MaintenanceLogAsync(default); Assert.True(LogChain.IsIntact(l)); Assert.Equal((Purger, "purge"), (l[^1].Login, l[^1].Operation)); Assert.Contains($"{month:yyyy-MM} (baza główna): usunięto 1 eventów; powód: z ręki, bez programu", l[^1].Details);
+        await s.Purge.SetPolicyAsync(new(null, 36), "nowa polityka", default); Assert.Equal("archiwum po 12 mies. -> nigdy, usuwanie po 24 mies. -> po 36 mies.; powód: nowa polityka", (await s.Panel.MaintenanceLogAsync(default))[^1].Details);
     }
 
     // ---------- alerty

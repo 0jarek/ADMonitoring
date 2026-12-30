@@ -256,7 +256,7 @@ Przy kilku grupach liczy się najwyższa rola w danej domenie. Członkowie `ADMo
 ## Retencja i usuwanie
 Domyślnie po roku dane same przechodzą do archiwum, całymi miesiącami. W panelu widać je dalej.
 
-Po dwóch latach miesiąc jest „po okresie przechowywania”, ale **sam się nie usuwa**. Dane usuwa administrator serwera, w wierszu polecenia administratora na serwerze ADMonitoring i z hasłem `admon_purge`:
+Po dwóch latach miesiąc jest „po okresie przechowywania”, ale **sam się nie usuwa**. Dane usuwa osoba z grupy `ADMonitoring-Czyszczenie`, na własnym koncie, w wierszu polecenia administratora na serwerze ADMonitoring. Hasła do bazy nie ma:
 ```
 cd D:\ADMonitoring\server
 .\ADMonitoring.Server.exe purge list
@@ -267,7 +267,8 @@ cd D:\ADMonitoring\server
 - `list` pokazuje miesiące i liczbę eventów, niczego nie zmienia.
 - `delete` pokazuje, co zniknie, i czeka na przepisanie liczby eventów. Bieżącego miesiąca nie usunie. **Usunięcia nie da się cofnąć.**
 - `policy` zmienia okresy; `never` oznacza „nigdy”.
-- `--operator "Anna Nowak, zadanie 17"` jest wymagane, gdy polecenie zmienia dane i działa jako SYSTEM albo konto komputera (Harmonogram zadań, zdalne narzędzia). Takie konto nie wskazuje osoby. Przy zwykłym uruchomieniu zapisuje się konto Windows.
+- Kto usunął, zapisuje baza na podstawie logowania Windows. Zadanie działające jako SYSTEM, konto komputera albo gMSA zostanie odrzucone.
+- Po zmianie składu grupy na PostgreSQL uruchom [`konta-bazy.ps1`](instalacja.md#usuwanie-danych); dodana osoba musi się też ponownie zalogować.
 - `--files` dodane do każdego z tych poleceń dotyczy bazy plików. Domyślnie operacje na plikach trzymamy rok, bez archiwum.
 
-W panelu, w **Administracja > Retencja i usuwanie**, widać politykę, liczbę miesięcy po okresie i dziennik, w którym każde usunięcie zostaje na stałe.
+W panelu, w **Administracja > Retencja i usuwanie**, widać politykę, liczbę miesięcy po okresie i dziennik, w którym każde usunięcie zostaje na stałe razem z kontem osoby. Usunięcia z archiwum mają osobną listę.

@@ -82,9 +82,9 @@ public sealed class PostgresFileMaintenanceStore(NpgsqlDataSource db) : IFileMai
         var from = await PostgresMaintenanceStore.Migrate(db, "postgres/files-", SchemaVersion.Files, ct);
         await using var c = await db.OpenConnectionAsync(ct);
         if (await c.ExecuteAsync("INSERT INTO retention_policy (id, delete_after_months, updated_at) VALUES (1, @DeleteAfterMonths, now()) ON CONFLICT DO NOTHING", policy) > 0)
-            await PostgresMaintenanceStore.WriteLogAsync(db, "install", $"baza plików, schemat {from}->{SchemaVersion.Files}, usunięcie po {policy.DeleteAfterMonths?.ToString() ?? "-"} mies.", ct);
-        else if (from < SchemaVersion.Files) await PostgresMaintenanceStore.WriteLogAsync(db, "migrate", $"baza plików, schemat {from}->{SchemaVersion.Files}", ct);
-        await PostgresMaintenanceStore.GrantPurge(c, PostgresMaintenanceStore.PolicyGrants);
+            await PostgresMaintenanceStore.Log(db, "install", $"baza plików, schemat {from}->{SchemaVersion.Files}, usunięcie po {policy.DeleteAfterMonths?.ToString() ?? "-"} mies.", ct);
+        else if (from < SchemaVersion.Files) await PostgresMaintenanceStore.Log(db, "migrate", $"baza plików, schemat {from}->{SchemaVersion.Files}", ct);
     }
+    public Task<bool> IsReadyAsync(CancellationToken ct) => PostgresMaintenanceStore.Ready(db, SchemaVersion.Files, ct);
     public async Task EnsurePartitionAsync(DateOnly month, CancellationToken ct) { await using var cmd = db.CreateCommand("SELECT admon_ensure_partition($1)"); cmd.Parameters.Add(new() { Value = month }); await cmd.ExecuteNonQueryAsync(ct); }
 }

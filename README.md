@@ -35,7 +35,7 @@ W skrócie: dwa serwery (WEC z agentem i serwer aplikacji z bazą), jedno Enterp
 | `src/ADMonitoring.Core` | model eventu, parser XML, katalog obsługiwanych eventów, kontrakty bazy |
 | `src/ADMonitoring.Agent` | usługa na WEC: odczyt, kolejka, wysyłka, synchronizacja katalogu AD |
 | `src/ADMonitoring.Storage` | PostgreSQL i SQL Server |
-| `src/ADMonitoring.Server` | jeden program, trzy usługi: `ingest`, `panel`, `maintenance`, i polecenie `purge` |
+| `src/ADMonitoring.Server` | jeden program, trzy usługi: `ingest`, `panel`, `maintenance`, i polecenia `schema` (instalator) i `purge` |
 | `web` | panel (React, TypeScript) |
 | `deploy` | skrypty instalacyjne |
 | `tests` | testy |

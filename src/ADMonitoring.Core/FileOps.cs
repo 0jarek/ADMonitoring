@@ -102,4 +102,5 @@ public interface IFileMaintenanceStore
 {
     Task InitializeAsync(RetentionPolicy initialPolicy, CancellationToken ct);
     Task EnsurePartitionAsync(DateOnly month, CancellationToken ct);
+    Task<bool> IsReadyAsync(CancellationToken ct);
 }

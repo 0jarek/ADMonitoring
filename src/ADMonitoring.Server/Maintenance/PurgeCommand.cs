@@ -4,10 +4,10 @@ using ADMonitoring.Core;
 namespace ADMonitoring.Server;
 
 /// <summary>
-/// Jedyny kod, który usuwa dane. Uruchamia go administrator na serwerze, z hasłem do osobnego konta bazy; żadna usługa ani panel tego nie potrafi.
-/// Usuwa całe miesiące. Kto, co i dlaczego trafia do dziennika utrzymania i dziennika Windows przed usunięciem.
+/// Jedyny kod, który usuwa dane. Uruchamia go na serwerze osoba z grupy czyszczenia, na własnym koncie Windows; żadna usługa ani panel tego nie potrafi.
+/// Usuwa całe miesiące. Kto, co i dlaczego wpisuje do dziennika utrzymania sama baza, w tej samej transakcji; kopia trafia do dziennika Windows.
 /// </summary>
-public sealed class PurgeCommand(IPurgeStore store, TextWriter o, Func<string, string?> ask, Action<string> windowsLog, string who)
+public sealed class PurgeCommand(IPurgeStore store, TextWriter o, Func<string, string?> ask, Action<string> windowsLog)
 {
     public const string Usage = """
         Użycie (wiersz polecenia administratora na serwerze ADMonitoring):
@@ -20,28 +20,16 @@ public sealed class PurgeCommand(IPurgeStore store, TextWriter o, Func<string, s
           ADMonitoring.Server.exe purge policy --archive N|never --keep N|never --reason "powód"
               zmienia politykę: po ilu miesiącach do archiwum i jak długo przechowywać
         Opcje:
-          --user KONTO   konto SQL Servera; bez tej opcji bieżące konto Windows (PostgreSQL zawsze używa admon_purge)
           --files        baza operacji na plikach zamiast bazy zdarzeń AD (list, delete i policy; ta baza nie ma archiwum)
-          --operator KTO osoba albo numer zadania; wymagane, gdy polecenie działa jako SYSTEM lub konto komputera
           --yes          bez pytania o potwierdzenie
-        Hasło do bazy program pyta przy starcie. Można je też podać na wejściu standardowym.
+        Działa tylko na koncie osoby z grupy czyszczenia (domyślnie ADMonitoring-Czyszczenie). Nie ma hasła: tożsamość potwierdza logowanie Windows.
         """;
 
-    private string? _operator;
-    private async Task Record(string op, string details, CancellationToken ct, Func<string, Task>? save = null)
+    private string _who = "";
+    private void Windows(string op, string details)
     {
-        var d = $"{details}; wykonał: {_operator ?? who}"; await (save is null ? store.LogAsync(op, d, ct) : save(d));
         // wpis w bazie już jest; brak kopii w dzienniku Windows nie może przerwać ani udawać, że nic się nie zmieniło
-        try { windowsLog($"Utrzymanie [{op}] {d}"); } catch (Exception ex) { o.WriteLine($"UWAGA: wpis jest w dzienniku bazy, ale nie w dzienniku Windows: {ex.Message}"); }
-    }
-
-    /// <summary>Zadania i zdalne narzędzia działają jako konto komputera albo SYSTEM: bez nazwiska nie wiadomo, kto to zrobił.</summary>
-    private void Identify(Dictionary<string, string> x)
-    {
-        var anonymous = who.EndsWith('$') || who.EndsWith("\\SYSTEM", StringComparison.OrdinalIgnoreCase);
-        if (!x.TryGetValue("--operator", out var p)) { if (anonymous) throw new InvalidOperationException($"polecenie działa na koncie {who}, które nie wskazuje osoby; podaj --operator \"imię i nazwisko albo numer zadania\""); return; }
-        if (p.Trim() is not { Length: >= 3 and <= 100 } n || n.Any(char.IsControl)) throw new InvalidOperationException("--operator: od 3 do 100 znaków");
-        _operator = $"{n} (podane przez operatora; konto {who})";
+        try { windowsLog($"Utrzymanie [{op}] {details}; wykonał: {_who}"); } catch (Exception ex) { o.WriteLine($"UWAGA: wpis jest w dzienniku bazy, ale nie w dzienniku Windows: {ex.Message}"); }
     }
 
     /// <summary>Wartość opcji albo null; nieznana opcja to błąd, żeby literówka nie zmieniła zakresu usuwania.</summary>
@@ -51,7 +39,7 @@ public sealed class PurgeCommand(IPurgeStore store, TextWriter o, Func<string, s
         for (var i = 0; i < args.Length; i++)
         {
             if (args[i] is "--by-policy" or "--yes" or "--files") { d[args[i]] = ""; continue; }
-            if (args[i] is not ("--before" or "--reason" or "--archive" or "--keep" or "--user" or "--operator")) throw new InvalidOperationException($"nieznana opcja: {args[i]}");
+            if (args[i] is not ("--before" or "--reason" or "--archive" or "--keep")) throw new InvalidOperationException($"nieznana opcja: {args[i]}");
             if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal)) throw new InvalidOperationException($"brak wartości po {args[i]}");
             d[args[i]] = args[++i];
         }
@@ -65,7 +53,7 @@ public sealed class PurgeCommand(IPurgeStore store, TextWriter o, Func<string, s
     public async Task<int> RunAsync(string verb, Dictionary<string, string> x, DateTime now, CancellationToken ct)
     {
         var policy = await store.PolicyAsync(ct);
-        if (verb != "list") Identify(x);
+        if (verb != "list") _who = await store.WhoAsync(ct);
         if (verb == "policy")
         {
             var reason = Reason(x);
@@ -75,7 +63,7 @@ public sealed class PurgeCommand(IPurgeStore store, TextWriter o, Func<string, s
             var change = $"archiwum {Text(policy.ArchiveAfterMonths)} -> {Text(p.ArchiveAfterMonths)}, usuwanie {Text(policy.DeleteAfterMonths)} -> {Text(p.DeleteAfterMonths)}";
             o.WriteLine($"Zmiana polityki: {change}");
             if (!x.ContainsKey("--yes") && ask("Zapisać? Wpisz TAK: ")?.Trim() != "TAK") { o.WriteLine("Przerwano, nic nie zmieniono."); return 1; }
-            await Record("retention", $"{change}; powód: {reason}", ct, d => store.SetPolicyAsync(p, "retention", d, ct));
+            await store.SetPolicyAsync(p, reason, ct); Windows("retention", $"{change}; powód: {reason}");
             o.WriteLine("Zapisano."); return 0;
         }
 
@@ -106,13 +94,13 @@ public sealed class PurgeCommand(IPurgeStore store, TextWriter o, Func<string, s
         if (!x.ContainsKey("--yes") && ask($"Aby potwierdzić, wpisz liczbę eventów ({total}): ")?.Trim() != total.ToString(CultureInfo.InvariantCulture)) { o.WriteLine("Przerwano, nic nie usunięto."); return 1; }
 
         long done = 0;
-        await Record("purge", $"początek usuwania {total} eventów sprzed {before:yyyy-MM}; powód: {why}", ct);     // ślad powstaje przed usunięciem
+        var start = $"początek usuwania {total} eventów sprzed {before:yyyy-MM}; powód: {why}"; await store.NoteAsync(start, ct); Windows("purge", start);     // ślad powstaje przed usunięciem
         try
         {
             foreach (var m in drop)
             {
-                var n = await store.DropMonthAsync(m.Month, m.Archive, ct); done += n;
-                await Record("purge", $"{m.Month:yyyy-MM} ({(m.Archive ? "archiwum" : "baza główna")}): usunięto {n} eventów", ct);
+                var n = await store.DropMonthAsync(m.Month, m.Archive, why, ct); done += n;
+                Windows("purge", $"{m.Month:yyyy-MM} ({(m.Archive ? "archiwum" : "baza główna")}): usunięto {n} eventów");
                 o.WriteLine($"{m.Month:yyyy-MM} {(m.Archive ? "archiwum" : "baza główna")}: usunięto {n:N0}");
             }
         }
@@ -120,19 +108,9 @@ public sealed class PurgeCommand(IPurgeStore store, TextWriter o, Func<string, s
         {
             // usuniętych miesięcy nie da się cofnąć, więc wynik musi mówić, co naprawdę się stało
             o.WriteLine($"PRZERWANO po usunięciu {done:N0} eventów: {ex.Message}");
-            await Record("purge", $"przerwano po usunięciu {done} eventów: {ex.Message}", CancellationToken.None);
+            var stop = $"przerwano po usunięciu {done} eventów: {ex.Message}"; Windows("purge", stop); await store.NoteAsync(stop, CancellationToken.None);
             return 1;
         }
         o.WriteLine($"Gotowe, usunięto {done:N0} eventów."); return 0;
-    }
-
-    /// <summary>Hasło bez wyświetlania; przy przekierowanym wejściu pierwsza linia.</summary>
-    public static string ReadPassword(string prompt)
-    {
-        if (Console.IsInputRedirected) return Console.ReadLine() ?? "";
-        Console.Write(prompt); var s = new System.Text.StringBuilder();
-        while (Console.ReadKey(true) is { Key: not ConsoleKey.Enter } k)
-            if (k.Key == ConsoleKey.Backspace) { if (s.Length > 0) s.Length--; } else if (!char.IsControl(k.KeyChar)) s.Append(k.KeyChar);
-        Console.WriteLine(); return s.ToString();
     }
 }

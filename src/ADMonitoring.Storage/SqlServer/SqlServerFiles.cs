@@ -71,8 +71,9 @@ public sealed class SqlServerFileMaintenanceStore(string cs) : IFileMaintenanceS
         var from = await SqlServerMaintenanceStore.Migrate(cs, "sqlserver/files-", SchemaVersion.Files, ct);
         await using var c = await SqlServerMaintenanceStore.Open(cs, ct);
         if (await c.ExecuteAsync("INSERT INTO retention_policy (id, delete_after_months, updated_at) SELECT 1, @DeleteAfterMonths, SYSUTCDATETIME() WHERE NOT EXISTS (SELECT 1 FROM retention_policy)", policy) > 0)
-            await SqlServerMaintenanceStore.WriteLogAsync(cs, "install", $"baza plików, schemat {from}->{SchemaVersion.Files}, usunięcie po {policy.DeleteAfterMonths?.ToString() ?? "-"} mies.", ct);
-        else if (from < SchemaVersion.Files) await SqlServerMaintenanceStore.WriteLogAsync(cs, "migrate", $"baza plików, schemat {from}->{SchemaVersion.Files}", ct);
+            await SqlServerMaintenanceStore.Log(cs, "install", $"baza plików, schemat {from}->{SchemaVersion.Files}, usunięcie po {policy.DeleteAfterMonths?.ToString() ?? "-"} mies.", ct);
+        else if (from < SchemaVersion.Files) await SqlServerMaintenanceStore.Log(cs, "migrate", $"baza plików, schemat {from}->{SchemaVersion.Files}", ct);
     }
+    public Task<bool> IsReadyAsync(CancellationToken ct) => SqlServerMaintenanceStore.Ready(cs, SchemaVersion.Files, ct);
     public async Task EnsurePartitionAsync(DateOnly month, CancellationToken ct) { await using var c = await SqlServerMaintenanceStore.Open(cs, ct); await c.ExecuteAsync("EXEC admon_ensure_partition @month", new { month = month.ToDateTime(default) }, commandTimeout: 120); }
 }

@@ -11,6 +11,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="ADMonitoring.Tests" />
     <EmbeddedResource Include="Postgres\Schema\*.sql" LogicalName="postgres/%(Filename)%(Extension)" />
     <EmbeddedResource Include="SqlServer\Schema\*.sql" LogicalName="sqlserver/%(Filename)%(Extension)" />
   </ItemGroup>

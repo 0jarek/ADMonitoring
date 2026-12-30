@@ -103,25 +103,31 @@ function Directory() {
 }
 
 
-interface Ret { files: { policy: { deleteAfterMonths: number | null }; log: { id: number; time: string; operation: string; details: string }[]; logIntact: boolean } | null; policy: { archiveAfterMonths: number | null; deleteAfterMonths: number | null } | null; oldest: string | null; log: { id: number; time: string; operation: string; details: string }[]; logIntact: boolean }
+interface LogRow { id: number; time: string; operation: string; details: string; login?: string | null }
+interface Ret { files: { policy: { deleteAfterMonths: number | null }; log: LogRow[]; logIntact: boolean } | null; policy: { archiveAfterMonths: number | null; deleteAfterMonths: number | null } | null; oldest: string | null; log: LogRow[]; archiveLog: LogRow[]; logIntact: boolean }
 const never = () => tr('nigdy', 'never');
 const months = (m: number | null | undefined) => (!m ? never() : lang === 'en' ? (m % 12 === 0 ? `after ${m / 12} ${m === 12 ? 'year' : 'years'}` : `after ${m} months`) : m % 12 === 0 ? `po ${m / 12} ${m === 12 ? 'roku' : 'latach'}` : `po ${m} mies.`);
 
 /** Miesiące starsze niż okres przechowywania: liczone tak samo jak w poleceniu purge. */
 const overdue = (d: Ret) => { const keep = d.policy?.deleteAfterMonths; if (!keep || !d.oldest) return 0; const o = new Date(d.oldest); const now = new Date(); return Math.max(0, (now.getUTCFullYear() - o.getUTCFullYear()) * 12 + now.getUTCMonth() - o.getUTCMonth() - keep); };
 
+function MaintenanceLog({ title, rows }: { title: string; rows: LogRow[] }) {
+  return <div className="card flush c12"><div className="chead"><h2>{title}</h2><span className="muted small">{tr('tylko dopisywanie; wpis i konto zapisuje baza', 'append only; the database records the entry and the account')}</span></div><div className="tw"><table><thead><tr><th className="num">{tr('Nr', 'No.')}</th><th>{tr('Czas', 'Time')}</th><th>{tr('Operacja', 'Operation')}</th><th>{tr('Konto', 'Account')}</th><th>{tr('Szczegóły', 'Details')}</th></tr></thead><tbody>{rows.map(l => <tr key={l.id}><td className="num">{n(l.id)}</td><td><Time t={l.time} /></td><td className="nowrap">{maintenanceOps[l.operation] ?? l.operation}</td><td className="nowrap">{l.login?.replace(/^sspi:/, '') ?? '-'}</td><td className="wrap">{l.details}</td></tr>)}</tbody></table></div></div>;
+}
+
 function Retention() {
   const r = useApi<Ret>('/admin/retention', 30); const d = r.data; const late = d ? overdue(d) : 0;
   return <State loading={r.loading} error={r.error} empty={d ? false : undefined}>{d && <div className="grid">
     <div className="card c5"><h2>{tr('Obowiązująca polityka', 'Current policy')}</h2><dl className="facts"><dt>{tr('Do archiwum', 'To archive')}</dt><dd>{months(d.policy?.archiveAfterMonths)}</dd><dt>{tr('Do usunięcia', 'Due for deletion')}</dt><dd>{months(d.policy?.deleteAfterMonths)}</dd>{d.files && <><dt>{tr('Operacje na plikach do usunięcia', 'File operations due for deletion')}</dt><dd>{months(d.files.policy.deleteAfterMonths)}{!d.files.logIntact && <span className="tag bad">{tr('łańcuch wpisów przerwany', 'entry chain broken')}</span>}</dd></>}<dt>{tr('Najstarszy event', 'Oldest event')}</dt><dd>{d.oldest ? <Time t={d.oldest} /> : '-'}</dd><dt>{tr('Dziennik utrzymania', 'Maintenance log')}</dt><dd>{d.logIntact ? <span className="tag ok">{tr('łańcuch wpisów nienaruszony', 'entry chain intact')}</span> : <span className="tag bad">{tr('łańcuch wpisów przerwany', 'entry chain broken')}</span>}</dd></dl><p className="muted small">{tr('Archiwizacja działa sama, całymi miesiącami. Pojedynczego eventu nikt nie może zmienić ani usunąć.', 'Archiving runs by itself, in whole months. Nobody can change or delete a single event.')}</p></div>
     <div className="card c7"><h2>{tr('Usuwanie danych i zmiana polityki', 'Deleting data and changing the policy')}</h2>
-      <p>{tr('Panel tego nie potrafi, nawet na koncie administratora. Robi to administrator serwera, poleceniem na serwerze ADMonitoring i z osobnym hasłem do bazy.', 'The panel cannot do this, even for an administrator. A server administrator does it with a command on the ADMonitoring server and a separate database password.')}</p>
+      <p>{tr('Panel tego nie potrafi, nawet na koncie administratora. Robi to osoba z grupy czyszczenia (domyślnie ADMonitoring-Czyszczenie), poleceniem na serwerze ADMonitoring i na własnym koncie Windows.', 'The panel cannot do this, even for an administrator. A member of the deletion group (ADMonitoring-Czyszczenie by default) does it with a command on the ADMonitoring server, using their own Windows account.')}</p>
       {late > 0 && <div className="note">{tr(`Miesięcy po okresie przechowywania: ${late}. Same się nie usuną.`, `Months past the retention period: ${late}. They will not be deleted automatically.`)}</div>}
       <pre className="xml">{`ADMonitoring.Server.exe purge list
 ADMonitoring.Server.exe purge delete --by-policy --reason "${tr('powód', 'reason')}"
 ADMonitoring.Server.exe purge policy --archive 12 --keep 24 --reason "${tr('powód', 'reason')}"${d.files ? `\n\n${tr('rem baza plików: te same polecenia z opcją --files', 'rem files database: the same commands with --files')}` : ''}`}</pre></div>
-    <div className="card flush c12"><div className="chead"><h2>{tr('Dziennik utrzymania', 'Maintenance log')}</h2><span className="muted small">{tr('tylko dopisywanie, kopia w dzienniku Windows tego serwera', 'append only, copied to the Windows event log of this server')}</span></div><div className="tw"><table><thead><tr><th className="num">{tr('Nr', 'No.')}</th><th>{tr('Czas', 'Time')}</th><th>{tr('Operacja', 'Operation')}</th><th>{tr('Szczegóły', 'Details')}</th></tr></thead><tbody>{d.log.map(l => <tr key={l.id}><td className="num">{n(l.id)}</td><td><Time t={l.time} /></td><td className="nowrap">{maintenanceOps[l.operation] ?? l.operation}</td><td className="wrap">{l.details}</td></tr>)}</tbody></table></div></div>
-    {d.files && <div className="card flush c12"><div className="chead"><h2>{tr('Dziennik utrzymania bazy plików', 'Files database maintenance log')}</h2></div><div className="tw"><table><tbody>{d.files.log.map(l => <tr key={l.id}><td className="num">{n(l.id)}</td><td><Time t={l.time} /></td><td className="nowrap">{maintenanceOps[l.operation] ?? l.operation}</td><td className="wrap">{l.details}</td></tr>)}</tbody></table></div></div>}
+    <MaintenanceLog title={tr('Dziennik utrzymania', 'Maintenance log')} rows={d.log} />
+    {d.archiveLog.length > 0 && <MaintenanceLog title={tr('Usunięcia z archiwum', 'Deletions from the archive')} rows={d.archiveLog} />}
+    {d.files && <MaintenanceLog title={tr('Dziennik utrzymania bazy plików', 'Files database maintenance log')} rows={d.files.log} />}
   </div>}</State>;
 }
 

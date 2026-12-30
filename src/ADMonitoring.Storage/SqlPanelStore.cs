@@ -421,5 +421,7 @@ public sealed class SqlPanelStore(DbDataSource main, DbDataSource? archive, ISql
         var a = await First(main); var b = archive is null ? null : await First(archive);
         return a is null || b < a ? b : a;
     }
-    public Task<IReadOnlyList<MaintenanceLogEntry>> MaintenanceLogAsync(CancellationToken ct) => Q<MaintenanceLogEntry>("SELECT id, time, operation, details, request_id, previous_hash, hash FROM maintenance_log ORDER BY id", null, ct);
+    public Task<IReadOnlyList<MaintenanceLogEntry>> MaintenanceLogAsync(CancellationToken ct) => Q<MaintenanceLogEntry>(LogSql, null, ct);
+    public async Task<IReadOnlyList<MaintenanceLogEntry>> ArchiveLogAsync(CancellationToken ct) => archive is null ? [] : await Q<MaintenanceLogEntry>(LogSql, null, ct, archive);
+    internal const string LogSql = "SELECT id, time, operation, details, request_id, previous_hash, hash, login FROM maintenance_log ORDER BY id";
 }

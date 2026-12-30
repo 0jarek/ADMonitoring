@@ -32,6 +32,8 @@ public sealed class AccessOptions
     public string UserGroup { get; set; } = "ADMonitoring";
     /// <summary>Pełna administracja, powiadomienia i synchronizacja katalogu. Członkostwo zmienia się tylko w AD.</summary>
     public string AdminGroup { get; set; } = "ADMonitoring-Admins";
+    /// <summary>Jedyna grupa, która może usuwać dane i zmieniać politykę przechowywania (polecenie purge). Domyślnie pusta.</summary>
+    public string PurgeGroup { get; set; } = "ADMonitoring-Czyszczenie";
 }
 
 public sealed class PanelOptions

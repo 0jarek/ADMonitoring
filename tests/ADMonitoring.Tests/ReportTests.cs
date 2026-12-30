@@ -125,7 +125,7 @@ public abstract partial class StoreContract
         var s = await Create(); var now = Now(); var old = now.AddMonths(-14); var older = now.AddMonths(-30); var q = new EventQuery { Domains = Contoso };
         await s.Ingest.InsertAsync([E(1, now), E(2, old), E(3, old), E(4, older)], default); Assert.Equal(4, await s.Panel.CountAsync(q, default));
         await s.Maintenance.ArchiveMonthAsync(new(old.Year, old.Month, 1), default); Assert.Equal(2, await s.Panel.CountAsync(q, default));
-        await s.Purge.DropMonthAsync(new(older.Year, older.Month, 1), false, default); Assert.Equal(1, await s.Panel.CountAsync(q, default)); Assert.Single(await s.Panel.TimelineAsync(q, "domain", true, default));
+        await s.Purge.DropMonthAsync(new(older.Year, older.Month, 1), false, "porządki", default); Assert.Equal(1, await s.Panel.CountAsync(q, default)); Assert.Single(await s.Panel.TimelineAsync(q, "domain", true, default));
         await s.Ingest.InsertAsync([E(5, old)], default); Assert.Equal(2, await s.Panel.CountAsync(q, default));     // spóźniony event znów się liczy
     }
 }

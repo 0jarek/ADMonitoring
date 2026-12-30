@@ -217,11 +217,11 @@ public static class AdminApi
         // tylko podgląd: politykę zmienia i dane usuwa polecenie „purge” na serwerze
         g.MapGet("/retention", async (IPanelStore store, FileFeature f, ILogger<FileFeature> logger, CancellationToken ct) =>
         {
-            var l = await store.MaintenanceLogAsync(ct);
+            var l = await store.MaintenanceLogAsync(ct); var arc = await store.ArchiveLogAsync(ct);
             // awaria bazy plików nie może zasłonić stanu głównej
             object? files = null;
             if (f.Store is not null) try { var m = await f.Store.MaintenanceLogAsync(ct); files = new { Policy = await f.Store.PolicyAsync(ct), Log = m.Reverse().Take(100), LogIntact = LogChain.IsIntact(m) }; } catch (System.Data.Common.DbException ex) { logger.LogWarning("Baza plików niedostępna: {Error}", ex.GetBaseException().Message); }
-            return Results.Ok(new { Files = files, Policy = await store.PolicyAsync(ct), Oldest = await store.OldestEventAsync(ct), Log = l.Reverse().Take(200), LogIntact = LogChain.IsIntact(l) });
+            return Results.Ok(new { Files = files, Policy = await store.PolicyAsync(ct), Oldest = await store.OldestEventAsync(ct), Log = l.Reverse().Take(200), LogIntact = LogChain.IsIntact(l) && LogChain.IsIntact(arc), ArchiveLog = arc.Reverse().Take(100) });
         });
     }
 }

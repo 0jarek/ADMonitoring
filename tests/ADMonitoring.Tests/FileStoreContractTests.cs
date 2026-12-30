@@ -93,7 +93,7 @@ public abstract partial class StoreContract
         await s.Ingest.InsertAsync([F(1, path: @"D:\stary.txt", t: old, sid: Obcy), F(2, path: @"D:\oba.txt", t: old), F(3, path: @"D:\oba.txt", t: now)], default);
         foreach (var r in new[] { "ingest", "panel", "purge", "owner" }) { await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => Exec("files-" + r, "DELETE FROM file_events")); await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => Exec("files-" + r, "UPDATE file_events SET success = success")); }
         await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => Exec("files-panel", "DELETE FROM file_paths")); await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => Exec("files-ingest", "DELETE FROM file_paths"));
-        var o = new StringWriter(); var cmd = new PurgeCommand(s.Purge, o, _ => null, _ => { }, "test");
+        var o = new StringWriter(); var cmd = new PurgeCommand(s.Purge, o, _ => null, _ => { });
         await Assert.ThrowsAsync<InvalidOperationException>(() => cmd.RunAsync("policy", PurgeCommand.Options(["--files", "--archive", "3", "--keep", "6", "--reason", "powód testu"]), DateTime.UtcNow, default));
         Assert.Equal(0, await cmd.RunAsync("policy", PurgeCommand.Options(["--files", "--keep", "6", "--reason", "powód testu", "--yes"]), DateTime.UtcNow, default)); Assert.Equal(new(null, 6), await s.Files.PolicyAsync(default));
         Assert.Equal(0, await cmd.RunAsync("delete", PurgeCommand.Options(["--files", "--before", $"{DateTime.UtcNow:yyyy-MM}", "--reason", "powód testu", "--yes"]), DateTime.UtcNow, default));
@@ -190,22 +190,22 @@ public abstract partial class StoreContract
     public async Task Policy_change_without_a_log_entry_is_rolled_back()
     {
         var s = await CreateFiles(); var m = await Create(); var now = DateTime.UtcNow; string[] args = ["--keep", "6", "--reason", "powód testu", "--yes"];
-        await Exec("files-owner", $"{(this is SqlServerStoreTests ? "DENY INSERT ON maintenance_log TO" : "REVOKE INSERT ON maintenance_log FROM")} admon_purge"); await Exec("owner", $"{(this is SqlServerStoreTests ? "DENY INSERT ON maintenance_log TO" : "REVOKE INSERT ON maintenance_log FROM")} admon_purge");
-        PurgeCommand Cmd(IPurgeStore p) => new(p, new StringWriter(), _ => null, _ => { }, @"LAB\ala");
+        foreach (var x in new[] { "files-owner", "owner" }) await Exec(x, this is SqlServerStoreTests ? "ALTER TABLE maintenance_log WITH NOCHECK ADD CONSTRAINT stop CHECK (operation <> 'retention')" : "ALTER TABLE maintenance_log ADD CONSTRAINT stop CHECK (operation <> 'retention') NOT VALID");
+        PurgeCommand Cmd(IPurgeStore p) => new(p, new StringWriter(), _ => null, _ => { });
         await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => Cmd(s.Purge).RunAsync("policy", PurgeCommand.Options([.. args, "--files"]), now, default)); Assert.Equal(new(null, 12), await s.Files.PolicyAsync(default));
         await Assert.ThrowsAnyAsync<System.Data.Common.DbException>(() => Cmd(m.Purge).RunAsync("policy", PurgeCommand.Options([.. args, "--archive", "3"]), now, default)); Assert.Equal(new(12, 24), await m.Panel.PolicyAsync(default));
     }
 
     [SkippableFact]
-    public async Task Computer_account_must_name_the_operator()
+    public async Task Files_log_is_kept_by_the_database()
     {
-        var s = await CreateFiles(); var o = new StringWriter(); string[] args = ["--files", "--keep", "6", "--reason", "powód testu", "--yes"];
+        var s = await CreateFiles(); var o = new StringWriter(); var old = DateTime.UtcNow.AddMonths(-3); await s.Ingest.InsertAsync([F(1, t: old)], default);
         // niedostępny dziennik Windows nie przerywa: ślad jest w bazie
-        PurgeCommand Cmd(string who) => new(s.Purge, o, _ => null, _ => throw new InvalidOperationException("brak dziennika"), who);
-        foreach (var who in new[] { @"LAB\SRV01$", @"NT AUTHORITY\SYSTEM" }) await Assert.ThrowsAsync<InvalidOperationException>(() => Cmd(who).RunAsync("policy", PurgeCommand.Options(args), DateTime.UtcNow, default));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => Cmd(@"LAB\SRV01$").RunAsync("policy", PurgeCommand.Options([.. args, "--operator", "a\nb"]), DateTime.UtcNow, default)); Assert.Equal(new(null, 12), await s.Files.PolicyAsync(default));
-        Assert.Equal(0, await Cmd(@"LAB\SRV01$").RunAsync("list", PurgeCommand.Options(["--files"]), DateTime.UtcNow, default));
-        Assert.Equal(0, await Cmd(@"LAB\SRV01$").RunAsync("policy", PurgeCommand.Options([.. args, "--operator", "Anna Nowak, zadanie 17"]), DateTime.UtcNow, default)); Assert.Contains("nie w dzienniku Windows", o.ToString());
-        var last = (await s.Files.MaintenanceLogAsync(default)); Assert.True(LogChain.IsIntact(last)); Assert.Contains("Anna Nowak, zadanie 17", last[^1].Details); Assert.Contains(@"LAB\SRV01$", last[^1].Details);
+        var cmd = new PurgeCommand(s.Purge, o, _ => null, _ => throw new InvalidOperationException("brak dziennika"));
+        Assert.Throws<InvalidOperationException>(() => PurgeCommand.Options(["--operator", "Anna Nowak"]));
+        Assert.Equal(0, await cmd.RunAsync("policy", PurgeCommand.Options(["--files", "--keep", "6", "--reason", "powód testu", "--yes"]), DateTime.UtcNow, default)); Assert.Contains("nie w dzienniku Windows", o.ToString());
+        Assert.Equal(0, await cmd.RunAsync("delete", PurgeCommand.Options(["--files", "--before", $"{DateTime.UtcNow:yyyy-MM}", "--reason", "powód testu", "--yes"]), DateTime.UtcNow, default));
+        var l = await s.Files.MaintenanceLogAsync(default); Assert.True(LogChain.IsIntact(l)); Assert.All(l.Skip(1), x => Assert.Equal(Purger, x.Login)); Assert.Contains("(baza plików): usunięto 1 eventów", l[^1].Details);
+        foreach (var sql in new[] { "DELETE FROM file_events", "SELECT count(*) FROM file_events", "SELECT count(*) FROM file_paths", "UPDATE retention_policy SET delete_after_months = 1", "SELECT admon_purge_month('2020-01-01', 'powód')", "EXEC admon_purge_month '2020-01-01', 'powód'", "DROP TABLE file_events" }) Assert.True(await Refused("files-maintenance", sql), sql);
     }
 }

@@ -16,7 +16,7 @@ public static class AlertRules
 
     public static readonly RuleInfo[] All =
     [
-        new("privileged_member_added", "critical", new("Dodanie do grupy uprzywilejowanej", "Member added to a privileged group"), new("Nowy członek grupy dającej kontrolę nad domeną, np. Domain Admins.", "A new member of a group that controls the domain, e.g. Domain Admins.")),
+        new("privileged_member_added", "critical", new("Dodanie do grupy uprzywilejowanej", "Member added to a privileged group"), new("Nowy członek grupy dającej kontrolę nad domeną, np. Domain Admins, albo grupy administratorów lub czyszczenia ADMonitoring.", "A new member of a group that controls the domain, e.g. Domain Admins, or of the ADMonitoring administrators or deletion group.")),
         new("dangerous_acl", "critical", new("Niebezpieczne uprawnienia w AD", "Dangerous AD permissions"), new("Nadanie pełnej kontroli, zmiany uprawnień, resetu hasła albo replikacji katalogu (DCSync).", "Full control, permission changes, password reset or directory replication (DCSync) granted.")),
         new("log_cleared", "critical", new("Wyczyszczony dziennik", "Event log cleared"), new("Ktoś wyczyścił dziennik Security lub inny dziennik Windows.", "Someone cleared the Security log or another Windows event log.")),
         new("sid_history", "critical", new("Zmiana historii SID", "SID history change"), new("Dopisanie sIDHistory pozwala przejąć uprawnienia innego konta.", "Adding sIDHistory lets an account take over the permissions of another account.")),

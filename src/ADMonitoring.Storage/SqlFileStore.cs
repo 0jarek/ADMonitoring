@@ -134,6 +134,6 @@ public sealed class SqlFileStore(DbDataSource db, ISqlDialect d) : IFileStore
 
     public async Task<IReadOnlyList<FileServer>> ServersAsync(CancellationToken ct) => await Q<FileServer>("SELECT name, domain, last_seen, last_event_time FROM file_servers ORDER BY name", null, ct);
     public async Task<IReadOnlyList<AgentStatus>> StatusAsync(CancellationToken ct) => await Q<AgentStatus>("SELECT * FROM agent_status ORDER BY agent", null, ct);
-    public async Task<IReadOnlyList<MaintenanceLogEntry>> MaintenanceLogAsync(CancellationToken ct) => await Q<MaintenanceLogEntry>("SELECT id, time, operation, details, request_id, previous_hash, hash FROM maintenance_log ORDER BY id", null, ct);
+    public async Task<IReadOnlyList<MaintenanceLogEntry>> MaintenanceLogAsync(CancellationToken ct) => await Q<MaintenanceLogEntry>(SqlPanelStore.LogSql, null, ct);
     public async Task<RetentionPolicy> PolicyAsync(CancellationToken ct) => (await Q<RetentionPolicy>("SELECT archive_after_months, delete_after_months FROM retention_policy", null, ct)).Single();
 }

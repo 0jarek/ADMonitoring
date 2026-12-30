@@ -111,3 +111,36 @@ function Invoke-DbSuperuser([string]$Sql, [string]$Dir, [string]$Data, [scriptbl
     if ($err) { throw "$err; $state" }
     $state
 }
+
+# Osoby z grupy czyszczenia, także z grup zagnieżdżonych; bez kont wyłączonych, komputerów i gMSA. Pusta grupa: nikt nie może usuwać danych.
+function Get-GroupPeople([string]$Group) {
+    $nb = ($Group -split '\\')[0]; if ($Group -notmatch '^[^\\]+\\[^\\]+$') { throw "podaj grupę jako DOMENA\nazwa: $Group" }
+    try { $sid = Sid $Group } catch { throw "nie ma grupy $Group; załóż ją skryptem ad-grupy.ps1" }
+    $dn = ([ADSI]"LDAP://$nb/<SID=$sid>").Properties['distinguishedName'].Value; if (-not $dn) { throw "nie da się odczytać grupy $Group" }
+    $q = ($dn -replace '\\', '\5c') -replace '\(', '\28' -replace '\)', '\29' -replace '\*', '\2a'
+    $root = ([ADSI]"LDAP://$nb/RootDSE").Properties['defaultNamingContext'].Value
+    $f = New-Object DirectoryServices.DirectorySearcher ([ADSI]"LDAP://$nb/$root"), "(&(objectCategory=person)(objectClass=user)(!(userAccountControl:1.2.840.113556.1.4.803:=2))(memberOf:1.2.840.113556.1.4.1941:=$q))", @('sAMAccountName')
+    $f.PageSize = 500; @($f.FindAll() | ForEach-Object { [string]$_.Properties['samaccountname'][0] } | Where-Object { $_ -notmatch '\$$' } | Sort-Object)
+}
+
+# Logowanie do PostgreSQL dla kont z wąskimi prawami: usługa utrzymania, konto aktualizacji schematu (właściciel) i osoby z grupy czyszczenia. Pozostałe wpisy zostają.
+function Set-DbAccess([string]$Data, [string]$Maintenance, [string]$Schema, [string]$PurgeGroup, [string[]]$People) {
+    $enc = New-Object Text.UTF8Encoding $false; $dbs = 'admonitoring,admonitoring_archive,admonitoring_files'; $roles = 'admon_owner|admon_maintenance|admon_purge'
+    $hba = @([IO.File]::ReadAllLines("$Data\pg_hba.conf") | Where-Object { $_ -and $_ -notmatch "^\S+\s+\S+\s+($roles)\s" }); $ident = @([IO.File]::ReadAllLines("$Data\pg_ident.conf") | Where-Object { $_ -and $_ -notmatch "^($roles)\s" })
+    foreach ($r in 'admon_maintenance', 'admon_owner', 'admon_purge') { $hba += "host $dbs $r samehost sspi map=$r include_realm=1" }
+    foreach ($r in @(@('admon_maintenance', $Maintenance), @('admon_owner', $Schema))) { $a = $r[1] -split '\\'; $ident += "$($r[0]) `"$($a[1])@$($a[0])`" $($r[0])" }
+    foreach ($p in $People) { $ident += "admon_purge `"$p@$(($PurgeGroup -split '\\')[0])`" admon_purge" }
+    [IO.File]::WriteAllText("$Data\pg_hba.conf", ($hba -join "`n") + "`n", $enc); [IO.File]::WriteAllText("$Data\pg_ident.conf", ($ident -join "`n") + "`n", $enc)
+}
+
+# Zakłada albo aktualizuje schemat baz: jednorazowe uruchomienie usługi na koncie właściciela
+function Invoke-Schema {
+    $t = (Get-Date).AddSeconds(-1); sc.exe start ADMonitoringSchema | Out-Null; if ($LASTEXITCODE) { throw "usługa ADMonitoringSchema nie wystartowała (kod $LASTEXITCODE)" }
+    for ($i = 0; $i -lt 7200; $i++) {      # na dużej bazie aktualizacja może trwać długo
+        $e = Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'ADMonitoringSchema'; Id = 1001, 1002; StartTime = $t } -MaxEvents 1 -ErrorAction SilentlyContinue
+        if ($e) { if ($e.Id -eq 1001) { return 'schemat baz: aktualny' }; throw "$($e.Message)" }
+        if ($i -gt 20 -and (Get-Service ADMonitoringSchema).Status -eq 'Stopped') { break }
+        Start-Sleep 1
+    }
+    throw 'aktualizacja schematu nie potwierdziła wyniku; zobacz dziennik Application, źródło ADMonitoringSchema'
+}

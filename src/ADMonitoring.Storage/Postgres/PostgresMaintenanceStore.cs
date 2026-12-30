@@ -16,15 +16,12 @@ public sealed class PostgresMaintenanceStore(NpgsqlDataSource main, NpgsqlDataSo
         await Migrate(archive, "postgres/archive-", SchemaVersion.Archive, ct);
         await using var c = await main.OpenConnectionAsync(ct);
         if (await c.ExecuteAsync("INSERT INTO retention_policy (id, archive_after_months, delete_after_months, updated_at) VALUES (1, @ArchiveAfterMonths, @DeleteAfterMonths, now()) ON CONFLICT DO NOTHING", policy) > 0)
-            await LogAsync("install", $"schemat {from}->{SchemaVersion.Main}, archiwum po {policy.ArchiveAfterMonths?.ToString() ?? "-"} mies., usunięcie po {policy.DeleteAfterMonths?.ToString() ?? "-"} mies.", ct);
-        else if (from < SchemaVersion.Main) await LogAsync("migrate", $"schemat {from}->{SchemaVersion.Main}", ct);
-        foreach (var (db, extra) in new[] { (main, PolicyGrants), (archive, "") }) { await using var g = await db.OpenConnectionAsync(ct); await GrantPurge(g, extra); }
+            await Log(main, "install", $"schemat {from}->{SchemaVersion.Main}, archiwum po {policy.ArchiveAfterMonths?.ToString() ?? "-"} mies., usunięcie po {policy.DeleteAfterMonths?.ToString() ?? "-"} mies.", ct);
+        else if (from < SchemaVersion.Main) await Log(main, "migrate", $"schemat {from}->{SchemaVersion.Main}", ct);
     }
-
-    internal const string PolicyGrants = ", admon_set_policy(integer, integer) TO admon_purge; GRANT SELECT ON retention_policy TO admon_purge; GRANT SELECT, INSERT, UPDATE ON maintenance_log";
-    /// <summary>Rolę zakłada osobno haslo-czyszczenia.ps1; UPDATE tylko dla LOCK TABLE, zmianę wpisu i tak blokuje wyzwalacz.</summary>
-    internal static Task GrantPurge(NpgsqlConnection c, string extra) =>
-        c.ExecuteAsync($"DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'admon_purge') THEN EXECUTE format('GRANT CONNECT ON DATABASE %I TO admon_purge', current_database()); GRANT USAGE ON SCHEMA public TO admon_purge; GRANT EXECUTE ON FUNCTION admon_purge_months(), admon_purge_month(date){extra} TO admon_purge; END IF; END $$");
+    internal static async Task Log(NpgsqlDataSource db, string operation, string details, CancellationToken ct) { await using var c = await db.OpenConnectionAsync(ct); await c.ExecuteAsync("SELECT admon_log(@operation, @details)", new { operation, details }); }
+    public async Task<bool> IsReadyAsync(CancellationToken ct) => await Ready(main, SchemaVersion.Main, ct) && await Ready(archive, SchemaVersion.Archive, ct);
+    internal static async Task<bool> Ready(NpgsqlDataSource db, int version, CancellationToken ct) { try { await using var c = await db.OpenConnectionAsync(ct); return await c.ExecuteScalarAsync<int>("SELECT coalesce(max(version), 0) FROM schema_version") >= version; } catch (NpgsqlException) { return false; } }
 
     internal static async Task<int> Migrate(NpgsqlDataSource db, string prefix, int target, CancellationToken ct)
     {
@@ -59,21 +56,18 @@ public sealed class PostgresMaintenanceStore(NpgsqlDataSource main, NpgsqlDataSo
         return [.. names.Select(n => DateOnly.ParseExact(n["events_".Length..] + "01", "yyyyMMdd"))];
     }
 
-    private static string Part(DateOnly m) => $"events_{m:yyyyMM}";
-
     public async Task<long> ArchiveMonthAsync(DateOnly month, CancellationToken ct)
     {
-        var part = Part(month); var next = month.AddMonths(1);
+        var next = month.AddMonths(1);
         await using var src = await main.OpenConnectionAsync(ct); await using var stx = await src.BeginTransactionAsync(ct);
-        // od tej chwili nikt nie dopisze do tego miesiąca; spóźniony event poczeka i trafi do nowej partycji
-        await src.ExecuteAsync($"LOCK TABLE {part} IN SHARE ROW EXCLUSIVE MODE", commandTimeout: 120);
-        var count = await src.ExecuteScalarAsync<long>($"SELECT count(*) FROM {part}", commandTimeout: 0);
+        // blokuje miesiąc do końca transakcji; baza odmówi, gdy miesiąc nie podlega jeszcze archiwizacji
+        var count = await src.ExecuteScalarAsync<long>("SELECT admon_archive_begin(@month::date)", new { month = month.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) }, commandTimeout: 0);
 
         await using var dst = await archive.OpenConnectionAsync(ct); await using var dtx = await dst.BeginTransactionAsync(ct);
-        await dst.ExecuteAsync($"CREATE TABLE IF NOT EXISTS {part} PARTITION OF events FOR VALUES FROM ('{month:yyyy-MM-dd} 00:00+00') TO ('{next:yyyy-MM-dd} 00:00+00'); CREATE OR REPLACE TRIGGER no_truncate BEFORE TRUNCATE ON {part} FOR EACH STATEMENT EXECUTE FUNCTION admon_forbid()");
+        await dst.ExecuteAsync("SELECT admon_ensure_partition(@month::date)", new { month = month.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) });
         var cols = string.Join(',', await src.QueryAsync<string>("SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'events' ORDER BY ordinal_position"));
         await dst.ExecuteAsync("CREATE TEMP TABLE incoming (LIKE events INCLUDING DEFAULTS) ON COMMIT DROP");
-        await using (var read = await src.BeginRawBinaryCopyAsync($"COPY (SELECT {cols} FROM {part}) TO STDOUT (FORMAT BINARY)", ct))
+        await using (var read = await src.BeginRawBinaryCopyAsync($"COPY (SELECT {cols} FROM events WHERE time >= '{month:yyyy-MM-dd} 00:00+00' AND time < '{next:yyyy-MM-dd} 00:00+00') TO STDOUT (FORMAT BINARY)", ct))
         await using (var write = await dst.BeginRawBinaryCopyAsync($"COPY incoming ({cols}) FROM STDIN (FORMAT BINARY)", ct))
             await read.CopyToAsync(write, 1 << 20, ct);
         await dst.ExecuteAsync($"INSERT INTO events ({cols}) SELECT {cols} FROM incoming ON CONFLICT DO NOTHING", commandTimeout: 0);
@@ -81,40 +75,23 @@ public sealed class PostgresMaintenanceStore(NpgsqlDataSource main, NpgsqlDataSo
         var ok = await dst.ExecuteScalarAsync<long>("SELECT count(*) FROM incoming i JOIN events e USING (time, computer, channel, record_id) WHERE e.xml = i.xml AND e.data = i.data", commandTimeout: 0);
         if (ok != count) throw new InvalidOperationException($"Archiwizacja {month:yyyy-MM}: w archiwum {ok} z {count} eventów. Nic nie zostało usunięte.");
         await dtx.CommitAsync(ct);          // najpierw trwałe archiwum, potem usunięcie z głównej bazy
-        await src.ExecuteAsync($"DROP TABLE {part}; DELETE FROM event_hourly WHERE hour >= '{month:yyyy-MM-dd} 00:00+00' AND hour < '{next:yyyy-MM-dd} 00:00+00'", commandTimeout: 0);
+        await src.ExecuteAsync("SELECT admon_archive_finish(@month::date, @count)", new { month = month.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), count }, commandTimeout: 0);
         await stx.CommitAsync(ct);
         return count;
     }
-
-    public Task LogAsync(string operation, string details, CancellationToken ct) => WriteLogAsync(main, operation, details, ct);
-
-    internal static async Task WriteLogAsync(NpgsqlDataSource db, string operation, string details, CancellationToken ct, Func<NpgsqlConnection, Task>? change = null)
-    {
-        await using var c = await db.OpenConnectionAsync(ct); await using var tx = await c.BeginTransactionAsync(ct);
-        if (change is not null) await change(c);
-        await c.ExecuteAsync("LOCK TABLE maintenance_log IN EXCLUSIVE MODE");
-        var last = await c.QueryFirstOrDefaultAsync<(long Id, string Hash)>("SELECT id, hash FROM maintenance_log ORDER BY id DESC LIMIT 1");
-        var now = new DateTime(DateTime.UtcNow.Ticks / 10 * 10, DateTimeKind.Utc);      // baza trzyma mikrosekundy
-        var (id, prev) = (last.Id + 1, last.Hash ?? "");
-        await c.ExecuteAsync("INSERT INTO maintenance_log (id, time, operation, details, previous_hash, hash) VALUES (@id, @now, @operation, @details, @prev, @hash)",
-            new { id, now, operation, details, prev, hash = LogChain.Hash(id, now, operation, details, null, prev) });
-        await tx.CommitAsync(ct);
-    }
 }
 
-/// <summary>Polecenie „purge” na roli admon_purge: może tylko policzyć i usunąć całe miesiące, zmienić politykę i dopisać do dziennika.</summary>
+/// <summary>Polecenie „purge” na roli admon_purge: może tylko policzyć i usunąć całe miesiące oraz zmienić politykę; dziennik prowadzi baza.</summary>
 public sealed class PostgresPurgeStore(NpgsqlDataSource main, NpgsqlDataSource? archive) : IPurgeStore
 {
     static PostgresPurgeStore() => DapperSetup.Apply();
     // baza plików nie ma archiwum
     private NpgsqlDataSource Db(bool inArchive) => inArchive ? archive! : main;
-    public async Task<RetentionPolicy> PolicyAsync(CancellationToken ct) { await using var c = await main.OpenConnectionAsync(ct); return await c.QuerySingleAsync<RetentionPolicy>("SELECT archive_after_months, delete_after_months FROM retention_policy"); }
-    public Task SetPolicyAsync(RetentionPolicy p, string operation, string details, CancellationToken ct) => PostgresMaintenanceStore.WriteLogAsync(main, operation, details, ct, c => c.ExecuteAsync("SELECT admon_set_policy(@ArchiveAfterMonths, @DeleteAfterMonths)", p));
+    private async Task<T?> One<T>(NpgsqlDataSource db, string sql, object? p, CancellationToken ct) { await using var c = await db.OpenConnectionAsync(ct); return await c.QuerySingleAsync<T>(sql, p, commandTimeout: 0); }
+    public async Task<string> WhoAsync(CancellationToken ct) => (await One<string>(main, "SELECT admon_person()", null, ct))!;
+    public async Task<RetentionPolicy> PolicyAsync(CancellationToken ct) => (await One<RetentionPolicy>(main, "SELECT archive_after_months, delete_after_months FROM retention_policy", null, ct))!;
+    public Task SetPolicyAsync(RetentionPolicy p, string reason, CancellationToken ct) => One<object>(main, "SELECT admon_set_policy(@ArchiveAfterMonths, @DeleteAfterMonths, @reason)::text", new { p.ArchiveAfterMonths, p.DeleteAfterMonths, reason }, ct);
     public async Task<IReadOnlyList<MonthCount>> MonthsAsync(bool inArchive, CancellationToken ct) { if (inArchive && archive is null) return []; await using var c = await Db(inArchive).OpenConnectionAsync(ct); return [.. (await c.QueryAsync<(DateTime M, long N)>("SELECT month::timestamp, events FROM admon_purge_months() ORDER BY 1", commandTimeout: 0)).Select(x => new MonthCount(DateOnly.FromDateTime(x.M), x.N))]; }
-    public async Task<long> DropMonthAsync(DateOnly month, bool inArchive, CancellationToken ct)
-    {
-        await using var cmd = Db(inArchive).CreateCommand("SELECT admon_purge_month($1)"); cmd.CommandTimeout = 0; cmd.Parameters.Add(new() { Value = month });
-        return (long)(await cmd.ExecuteScalarAsync(ct))!;
-    }
-    public Task LogAsync(string operation, string details, CancellationToken ct) => PostgresMaintenanceStore.WriteLogAsync(main, operation, details, ct);
+    public Task<long> DropMonthAsync(DateOnly month, bool inArchive, string reason, CancellationToken ct) => One<long>(Db(inArchive), "SELECT admon_purge_month(@month::date, @reason)", new { month = month.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), reason }, ct);
+    public Task NoteAsync(string details, CancellationToken ct) => One<object>(main, "SELECT admon_purge_note(@details)::text", new { details }, ct);
 }
